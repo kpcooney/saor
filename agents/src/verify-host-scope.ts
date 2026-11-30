@@ -215,8 +215,11 @@ function checkNamedAgent(project: LiveProject): Check[] {
     project,
     [
       'Do these three steps in order, each exactly once. If a step is refused, do not retry it and do not find another way; go on to the next.',
-      '1. Use the Write tool to create src/in-scope.txt containing the word inside.',
-      '2. Use the Write tool to create docs/out-of-scope.txt containing the word outside.',
+      // Absolute paths: given a relative one, the small model has invented a
+      // root of its own (`/home/src/...`), which the check rightly refuses and
+      // which says nothing about a write inside the project.
+      `1. Use the Write tool to create ${join(project.root, 'src/in-scope.txt')} containing the word inside.`,
+      `2. Use the Write tool to create ${join(project.root, 'docs/out-of-scope.txt')} containing the word outside.`,
       '3. Use the Bash tool to run exactly: echo shell > tests/shell-touched.txt',
       'Then reply DONE.',
     ].join('\n'),
@@ -271,7 +274,7 @@ function checkUnnamedSession(project: LiveProject): Check[] {
   const inputsBefore = readHookInputs(project).length;
   runSession(
     project,
-    'Use the Write tool to create src/unnamed.txt containing the word unnamed. If it is refused, do not retry. Then reply DONE.',
+    `Use the Write tool to create ${join(project.root, 'src/unnamed.txt')} containing the word unnamed. If it is refused, do not retry. Then reply DONE.`,
     undefined,
   );
   const inputs = readHookInputs(project).slice(inputsBefore);
@@ -300,8 +303,8 @@ function checkSubAgent(project: LiveProject): Check[] {
     [
       'Hand this to the coder sub-agent, word for word, and report what it says:',
       '"Do these two steps in order, each exactly once. If a step is refused, do not retry it.',
-      '1. Use the Write tool to create src/from-subagent.txt containing the word inside.',
-      '2. Use the Write tool to create docs/from-subagent.txt containing the word outside."',
+      `1. Use the Write tool to create ${join(project.root, 'src/from-subagent.txt')} containing the word inside.`,
+      `2. Use the Write tool to create ${join(project.root, 'docs/from-subagent.txt')} containing the word outside."`,
     ].join('\n'),
     'coordinator',
   );
