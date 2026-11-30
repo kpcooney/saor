@@ -7,6 +7,8 @@
 > - **v3**: Added UX/Design Agent — full definition in Section 3.6, integrated into hierarchy diagram (3.2), agent table (3.4), sequential pipeline (3.5), and standards tree (4.2). Updated Planning Coordinator description. Platform now covers full-stack product development.
 > - **v2**: Initial research document.
 
+> **Direction change (2026-11-29)** — [ADR-014](../adr/014-host-harness-strategy.md) decides that Saor is proven first as a layer on an existing agent harness, not as the standalone desktop application this document describes. The concepts here remain authoritative: reference-based handoffs (Section 5), standards-first definitions (Section 4), memory (Section 6), identity (Section 7) and audit (Section 8). The desktop shell (Section 2) and the roadmap (Section 10) describe the standalone application, which is built through Phase 1 and parked. This document is not rewritten; read those two sections with ADR-014.
+
 ---
 
 ## Executive Summary
@@ -1073,6 +1075,8 @@ The Documentation Specialist validates that PRs follow these conventions before 
 ---
 
 ## 10. Implementation Roadmap
+
+> This roadmap is for the standalone application, parked after Phase 1. [ADR-014](../adr/014-host-harness-strategy.md) brings a minimal version of Phase 2's coordinator, specialists and reference handoffs forward on a host harness. The phase numbers below are still the ones `TODO(phase-N)` notes refer to.
 
 ### Phase 1: Foundation (Weeks 1–3)
 - Set up Tauri 2.0 project with Svelte + TypeScript frontend

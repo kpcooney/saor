@@ -1,6 +1,6 @@
 # 014 — Where Saor Runs: Standalone Harness or a Layer on a Host
 
-**Status**: proposed
+**Status**: accepted
 
 ## Context
 
