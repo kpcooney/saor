@@ -2,7 +2,7 @@
 
 What carries over from the standalone application to the host layer that [ADR-014](../adr/014-host-harness-strategy.md) decides on, and what the host (Claude Code) provides in place of the mechanisms the earlier ADRs chose. Written for issue #84; the other issues in the "Host-layer test (ADR-014)" milestone build on it.
 
-**How this was produced.** The code findings come from reading `agents/src/` and `src-tauri/src/` at the `harness-v0` tag. The host findings come from the Claude Code documentation as read on 2026-11-29; several pages were only partly readable, so a host claim here is *documented*, not *observed*. Nothing in this map has been run on the host. Section 4 lists what has to be confirmed by running it.
+**How this was produced.** The code findings come from reading `agents/src/` and `src-tauri/src/` at the `harness-v0` tag. The host findings come from the Claude Code documentation as read on 2026-11-29; several pages were only partly readable, so a host claim here is *documented*, not *observed*. When this map was written nothing had been run on the host; Section 4 now records what the first live check observed and what is still unconfirmed.
 
 ## 1. Summary
 
@@ -59,12 +59,19 @@ What each store means for the host layer:
 | [011](../adr/011-branch-scope-enforcement.md) | Scope hook reads the checked-out branch before every write | **Available.** It reads `.git` files directly. |
 | 011 | Sandbox makes `.git` writable except the files that switching or altering a branch must write | **Available session-wide**, which is enough when every agent in a task works on the same branch. The host's worktree isolation for sub-agents branches from the default branch and cannot be pinned to a named one, so it is not a substitute and should not be used with branch scope. |
 
-To be confirmed by running it, because the documentation was silent, partly unreadable, or inconsistent between pages:
+**Observed on 2026-11-29** with the live check from issue #86 (`agents/src/verify-host-scope.ts`), against host version 2.1.159:
 
-1. That a hook deny holds when the session is in a permissive mode. One page says a deny blocks in every mode; the hooks reference as read did not say.
-2. That `agent_type` is absent for the main session unless it is started as a named agent. If so, the coordinator has to be started that way to have an identity, a restricted tool list, and a list of which specialists it may call.
-3. That the host reports a sandbox-blocked operation in the command result in a form the existing detection recognises.
-4. That hooks and permission mode set in a sub-agent's own definition are honoured for project-level agents. They are documented as ignored for agents shipped in a plugin, so the layer should be project configuration for the test, not a plugin.
+1. **A hook deny holds in the most permissive mode.** With the session in `bypassPermissions`, an out-of-scope write was refused by the hook and the file was not created. This held for a session started as a named agent and inside a sub-agent.
+2. **An unnamed main session reports no caller name.** `agent_type` was absent, and the scope check denied the call. A session started as a named agent reported that name, with no `agent_id`. So the coordinator has to be started as a named agent.
+3. **Project hooks fire inside a sub-agent and name it.** Calls made by a sub-agent carried its name in `agent_type` and an `agent_id` for that instance.
+4. **A shell write outside the agent's lane is detected afterwards.** The command ran, the file was written, and the scope violation was recorded and reported back in the session.
+
+The host sent these fields to tool hooks: `agent_id`, `agent_type`, `cwd`, `duration_ms`, `hook_event_name`, `permission_mode`, `session_id`, `tool_input`, `tool_name`, `tool_response`, `tool_use_id`, `transcript_path`. No token count was among them.
+
+Still to be confirmed by running it:
+
+1. That the host reports a sandbox-blocked operation in the command result in a form the existing detection recognises. This needs the session-wide sandbox to be configured, which is part of issue #85.
+2. That hooks and permission mode set in a sub-agent's own definition are honoured for project-level agents. They are documented as ignored for agents shipped in a plugin. The scope check does not depend on this, since it is wired through project settings.
 
 ## 5. Decisions for the first test
 
@@ -98,7 +105,7 @@ One thing changes: the override chain. In the standalone application the Rust re
 ## 8. What the other milestone issues take from this
 
 - **#85 (agent definitions):** project-level definitions, not a plugin. The coordinator is started as a named agent. The coder's and tester's shell access follows decision 1.
-- **#86 (scope check):** reuse `evaluateToolCall` behind a command-hook entry point with an identity registry. Do not return `allow`. Confirm items 1 and 2 of Section 4 first.
+- **#86 (scope check):** reuse `evaluateToolCall` behind a command-hook entry point with an identity registry. Do not return `allow`.
 - **#87 (audit hook):** reuse the event builders with a Node JSONL logger. Add the host's agent id. Token totals follow decision 2.
 - **#88 (handoffs and staging):** no resolver in the first test; references are paths.
 - **#89 (the test):** the answer to the first question must distinguish what was prevented from what was only detected.
