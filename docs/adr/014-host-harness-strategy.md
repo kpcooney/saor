@@ -41,10 +41,13 @@ Multi-model support was a long-term goal for Saor. It was weighed against the ri
 
 ### What the layer consists of
 
+- **A coordinator in the role of a technical product owner.** It decides what happens next, writes the brief, and judges whether what came back meets the bar. It holds the issue, its acceptance criteria, the order of work, and a map of which ADRs and standards exist. It does not read code in depth and has no edit tools. The architect is a specialist the coordinator calls, not the coordinator itself: an architect has to do the detailed reading the coordinator is meant to avoid, and one agent would otherwise design the work, direct it, and judge it.
 - **Specialist sub-agents** with restricted tools, starting with three: an architect that cannot edit code, a coder scoped to the source tree, and a tester scoped to tests.
+- **A design check before implementation.** A product-owner coordinator cannot be relied on to notice a weak design, so the coder acts as the senior developer who validates it: its first step is to check the architect's output against the code it is about to change, and it may return an objection instead of an implementation. An objection goes back through the coordinator to the architect. The coder does not work around a design it disagrees with.
 - **A scope check** that denies a tool call outside the calling agent's lane, written as a standalone program that takes a tool call and returns allow or deny. The host's hook mechanism calls it.
 - **An audit hook** that records each action with the agent that made it and the tokens it used.
 - **Reference handoffs** in both directions, under one rule: *briefs carry direction and pointers, documents carry content, and nothing is stated in both places.* A brief may state the task, its boundaries, what done looks like, and which ADRs, issues and files apply. It does not restate what those documents say. An agent returns pointers to what it wrote, not a prose account of it. A decision made mid-task is written to an issue or ADR before it is referenced.
+- **A staging area for working material.** Findings, draft plans, test output and notes from one specialist to another are neither permanent documents nor messages. They are written as files in a git-ignored directory per task, keyed by issue number, and referenced by path like any other document. Such a note is original content, not a copy of something else, so it does not conflict with the handoff rule. Anything that should outlive the task is promoted to an issue or an ADR before the task closes, and the directory is cleared when it does. The audit log records which staging files each agent read and wrote, so the trail survives the cleanup. A SQLite-backed store was considered for this and is left for later; files are the simplest thing every agent can already read.
 
 ### How it is tested
 
@@ -59,7 +62,8 @@ The layer is run on one small real project from start to finish. The test is com
 
 - A second host and the abstraction it needs. Nothing is abstracted until the Claude Code version has been tested. The only concession made now is that the scope check is a standalone program.
 - The Tauri application and its user interface.
-- More than three agents, and parallel execution.
+- More than three specialists, and parallel execution. A separate design reviewer is added only if the test shows weak designs getting past the coder's check.
+- A SQLite-backed staging store.
 
 ## Consequences
 
@@ -74,6 +78,8 @@ The layer is run on one small real project from start to finish. The test is com
 - Rust-owned storage, the storage bridge, the project registry and the session view are not used by the layer. The work in ADR-002, ADR-008, ADR-009 and ADR-013 is parked.
 - Saor is single-vendor and single-model until the second host is added.
 - A sub-agent starts with no context, and its report to the coordinator is prose by default. The handoff rule has to be enforced by the agent definitions, because the host does not enforce it.
+- The design check is done by the agent that then implements the design, so it is not fully independent. That is accepted to keep the first test at three specialists.
+- Staging notes are deleted when a task closes. Anything not promoted by then is gone, apart from the audit record that it existed.
 - Multi-agent runs are reported to use several times the tokens of a single agent. The fourth test question measures this.
 
 **Neutral / notable:**
