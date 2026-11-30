@@ -10,14 +10,14 @@ A review of the project on that date found three things.
 
 - **The effort had gone into the commodity layer.** Process management, the storage bridge, the project registry, the session view and the transcript store are what any agent harness has. Existing harnesses already ship them, along with tools, skills and orchestration that one person cannot keep pace with.
 - **The parts specific to Saor were still unbuilt and unproven.** Reference-based handoff (Section 5), which the architecture calls its novel core, was scheduled for Phase 2. So were specialist agents. Nothing built so far could show whether the central idea works.
-- **The goal was narrower than the build.** Kevin's stated goal is a reliable, SDLC-like workflow of agents, grounded in references, for building his own projects, and to learn the space. A sellable product is welcome but is not the driver.
+- **The goal was narrower than the build.** The project's goal is a reliable, SDLC-like workflow of agents, grounded in references, that can be used to build real projects, and to learn the space along the way. That goal does not require owning a harness.
 
-What Kevin wants from specialist agents was restated as four properties:
+What the project wants from specialist agents was restated as four properties:
 
 1. **Focus** — an agent whose whole context is one role.
 2. **Enforcement** — limits on what an agent can do and touch that it cannot talk its way around.
 3. **Audit by agent** — knowing which agent did what without reading one long session.
-4. **Clean context** — a coordinator that stays small because specialists do the reading, with decisions written to the repository.
+4. **Clean context** — a coordinator whose context stays small because specialists do the detailed reading, while it still holds enough to choose the right specialist and brief it well. Key decisions are written down, not left in a session.
 
 A survey of current tools (2026-11-29, mostly secondary sources) found:
 
@@ -26,7 +26,7 @@ A survey of current tools (2026-11-29, mostly secondary sources) found:
 - OpenCode is open source, works across model providers, and has per-agent permissions and blocking plugin hooks. Enforcement across sub-agents has a history of reported bugs whose current state was not verified.
 - No controlled comparison of reference-based and summary-based handoffs was found. Practitioner writing favors references.
 
-Multi-model support was a long-term goal for Saor. It was weighed against Kevin's concern about losing focus by starting on two hosts at once.
+Multi-model support was a long-term goal for Saor. It was weighed against the risk of losing focus by starting on two hosts at once.
 
 ## Decision
 
@@ -79,7 +79,7 @@ The layer is run on one small real project from start to finish. The test is com
 **Neutral / notable:**
 - The standalone application stays in the repository. `main` at the merge of PR #79 is the last commit of that line of work and is the point to return to.
 - Earlier ADRs are not superseded. Their decisions stand for the standalone application. Which parts of `agents/` carry over unchanged and which need rework is settled by a separate port-mapping issue.
-- The design principles are unchanged. This decision changes where they are implemented. It brings multi-agent work forward from Phase 2, so `CLAUDE.md`'s Phase 1 scope and the architecture document's roadmap (Section 10) need to be brought in line; that is done separately and `CLAUDE.md` changes need Kevin's approval.
+- The design principles are unchanged. This decision changes where they are implemented. It brings multi-agent work forward from Phase 2, so `CLAUDE.md`'s Phase 1 scope and the architecture document's roadmap (Section 10) need to be brought in line; that is done separately, and `CLAUDE.md` changes need explicit approval.
 - If the test shows the host cannot provide enforcement or audit by agent, Option A and Option D are reconsidered with that evidence.
 
 ## References
