@@ -8,8 +8,8 @@ What carries over from the standalone application to the host layer that [ADR-01
 
 - **The enforcement and audit logic carries over.** Each module is already split into a pure core and a thin Agent SDK adapter. The cores are reused as they are; the adapters are replaced by host command hooks.
 - **The stores do not carry over.** Memory, audit and reference resolution are implemented in Rust behind the storage bridge. `agents/` holds only their interfaces. The host layer needs its own backend for each one it uses.
-- **Per-agent shell confinement is not available on the host.** The host's sandbox is configured once for the whole session and shared by every sub-agent. This is the largest gap against ADR-010 and is an open decision (Section 5).
-- **Per-agent token totals are not handed to hooks.** ADR-014 asks the audit hook to record them. How to get them is an open decision (Section 5).
+- **Per-agent shell confinement is not available on the host.** The host's sandbox is configured once for the whole session and shared by every sub-agent. This is the largest gap against ADR-010. Section 5 records how the first test handles it.
+- **Per-agent token totals are not handed to hooks.** ADR-014 asks the audit hook to record them. Section 5 records how the first test handles it.
 
 ## 2. `agents/` — module by module
 
@@ -66,9 +66,9 @@ To be confirmed by running it, because the documentation was silent, partly unre
 3. That the host reports a sandbox-blocked operation in the command result in a form the existing detection recognises.
 4. That hooks and permission mode set in a sub-agent's own definition are honoured for project-level agents. They are documented as ignored for agents shipped in a plugin, so the layer should be project configuration for the test, not a plugin.
 
-## 5. Open decisions
+## 5. Decisions for the first test
 
-These are not settled by this map. Each has a recommendation.
+Decided on 2026-11-29 in review of this map. Each applies to the first test only and is revisited with its results.
 
 **1. Shell confinement per agent.** ADR-010 chose the OS sandbox because a hook cannot soundly parse a shell command. On the host that sandbox is shared.
 
@@ -76,11 +76,11 @@ These are not settled by this map. Each has a recommendation.
 - **(b) Shell for the tester only.** Tight, and matches ADR-010's fallback. *Cost:* the coder cannot build or run anything to check its own work.
 - **(c) Each specialist as its own host process with its own sandbox**, driven by a script. Real per-agent confinement. *Cost:* it is no longer a coordinator calling sub-agents, which is what ADR-014 sets out to test.
 
-*Recommendation:* (a), with detection added: after each shell command, compare the files that changed with the calling agent's scope and audit anything outside it as a scope violation. That is detection, not prevention, and the answer to ADR-014's first test question has to say so.
+*Decided:* (a), with detection added: after each shell command, compare the files that changed with the calling agent's scope, audit anything outside it as a scope violation, and report it back in the session so it is seen at once, not only found later in the log. That is detection, not prevention, and the answer to ADR-014's first test question has to say so. Option (c) remains the way to restore per-agent confinement later: it is how the standalone application launched its agent, and hosts can run an agent as a separate process from a script.
 
-**2. Token totals per agent.** Hooks are not given a sub-agent's total. The documented sources are usage metrics, which label every custom sub-agent the same, and usage events and traces, which carry the agent's id but need a collector. *Recommendation:* settle it in issue #87 with a short spike. The fallback that still answers ADR-014's fourth question is a session total for the multi-agent run against a session total for the single-session run, without a per-agent breakdown.
+**2. Token totals per agent.** Hooks are not given a sub-agent's total. The documented sources are usage metrics, which label every custom sub-agent the same, and usage events and traces, which carry the agent's id but need a collector. *Decided:* settle it in issue #87 with a short spike. The fallback that still answers ADR-014's fourth question is a session total for the multi-agent run against a session total for the single-session run, without a per-agent breakdown.
 
-**3. Memory and `resolve_ref` in the first test.** Neither has a backend outside Rust. The first test hands context over through repository documents and the staging directory, both of which agents read as plain files. *Recommendation:* leave both out of the first test. Briefs point to paths. Standards are referenced by path, with an agent's own standards listed in its definition. This means the first test needs no MCP servers. If memory is wanted later, the choice is between a Node backend and the headless Rust program described in Section 3.
+**3. Memory and `resolve_ref` in the first test.** Neither has a backend outside Rust. The first test hands context over through repository documents and the staging directory, both of which agents read as plain files. *Decided:* leave both out of the first test and use files. Briefs point to paths. Standards are referenced by path, with an agent's own standards listed in its definition. This means the first test needs no MCP servers. Both tools can be added beside a host later as stdio MCP servers, which is the host's supported way to add tools; the handlers already exist and the choice left is the backend, between a Node one and the headless Rust program described in Section 3.
 
 ## 6. `standards/`
 
@@ -93,12 +93,12 @@ One thing changes: the override chain. In the standalone application the Rust re
 | Issue | Disposition |
 |---|---|
 | #38 stricter TypeScript settings in `agents/` | **Keep.** The pure cores in `agents/` carry over. |
-| #57 bound `memory_write` input | **Follows decision 3.** Park it if memory is left out of the first test. |
+| #57 bound `memory_write` input | **Parked** with the memory tool (decision 3). |
 
 ## 8. What the other milestone issues take from this
 
 - **#85 (agent definitions):** project-level definitions, not a plugin. The coordinator is started as a named agent. The coder's and tester's shell access follows decision 1.
 - **#86 (scope check):** reuse `evaluateToolCall` behind a command-hook entry point with an identity registry. Do not return `allow`. Confirm items 1 and 2 of Section 4 first.
 - **#87 (audit hook):** reuse the event builders with a Node JSONL logger. Add the host's agent id. Token totals follow decision 2.
-- **#88 (handoffs and staging):** no resolver in the first test if decision 3 is accepted; references are paths.
+- **#88 (handoffs and staging):** no resolver in the first test; references are paths.
 - **#89 (the test):** the answer to the first question must distinguish what was prevented from what was only detected.
