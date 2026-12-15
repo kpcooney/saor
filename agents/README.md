@@ -17,7 +17,7 @@ This package contains:
 - **`src/bridge/`** — The storage bridge: a client that exchanges line-delimited JSON with the Rust backend over this process's stdio, and the adapters that implement the memory, audit, reference, and transcript ports on top of it. This is how a launched agent reaches the Rust-owned stores; see [ADR-009](../docs/adr/009-agent-storage-bridge-transport.md)
 - **`src/transcript/`** — Turns the SDK's message stream into session-transcript entries: the task, what the agent said each turn (with the ids of the tool calls it made), and the outcome. The sidecar sends them to the Rust transcript store so the UI can show a run; see [ADR-013](../docs/adr/013-session-transcript-store.md)
 - **`host-layer/`** — What is installed into a project so the layer runs there: the definitions of the coordinator and the three specialists, as templates. `src/host/install.ts` fills them in and writes them, with the identity registry and the host settings, into a project (`node dist/host/install.js <project-root>`). See [host-layer/README.md](host-layer/README.md).
-- **`src/host/`** — The scope check for a host harness ([ADR-014](../docs/adr/014-host-harness-strategy.md)): a standalone program a host runs from its tool hooks (`node dist/host/scope-check.js pre-tool | post-shell`). It looks the calling agent up by name in the identity registry at `.sdlc/identities.json`, denies a call outside that agent's scope using the same rules as `src/hooks/scope-enforcement.ts`, records the denial in `.sdlc/audit/`, and after a shell command detects and reports changes outside the agent's file scope. It never answers "allow", and it fails closed
+- **`src/host/`** — The scope check for a host harness ([ADR-014](../docs/adr/014-host-harness-strategy.md)): a standalone program a host runs from its tool hooks (`node dist/host/scope-check.js pre-tool | post-shell`). It looks the calling agent up by name in the identity registry at `.sdlc/identities.json`, denies a call outside that agent's scope using the same rules as `src/hooks/scope-enforcement.ts`, records the denial in `.sdlc/audit/`, and after a shell command detects and reports changes outside the agent's file scope. It never answers "allow", and it fails closed The same directory holds the audit hook (`node dist/host/audit-hook.js tool-invoked | tool-completed | usage`), which records every tool call with the agent that made it and, when an agent stops, the tokens it used, read from the host's transcript; and `audit-report.js`, which summarizes the trail by agent.
 - **`src/sidecar.ts`** / **`src/sidecar-runner.ts`** — The process entrypoint Rust launches (`node dist/sidecar.js …`) and the run logic behind it: build the Code Agent over the bridge, run it on the launch task, record its transcript, report the outcome
 
 ## Build & Test
@@ -61,7 +61,17 @@ A second live check covers the four agents of the host layer (issue #85). It ins
 npm run build && node dist/verify-host-agents.js
 ```
 
-Both need the `claude` command to be logged in (`claude auth login`).
+A third covers the audit hook (issue #87): one session in which the coordinator hands a small job to the coder, after which the audit trail must name the agent for each call and hold token totals that equal the host's transcripts:
+
+```bash
+npm run build && node dist/verify-host-audit.js
+```
+
+All three need the `claude` command to be logged in (`claude auth login`).
+
+### Reading the audit trail
+
+`node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json]` prints, for each agent, the tools it called, the files it read and wrote, the calls that were refused, and the tokens it used. It reads `.sdlc/audit/` and nothing else.
 
 ## Dependencies
 

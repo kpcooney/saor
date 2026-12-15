@@ -37,6 +37,7 @@ const OPTIONS: ProjectLayerOptions = {
   lanes: { ...DEFAULT_LANES, source: ['src/**', 'lib/**'] },
   branches: DEFAULT_BRANCHES,
   scopeCheckProgram: "/opt/saor's/scope-check.js",
+  auditHookProgram: '/opt/saor/audit-hook.js',
 };
 
 const template = (name: string): string => readFileSync(join(TEMPLATES, `${name}.md`), 'utf8');
@@ -160,11 +161,24 @@ describe('host settings', () => {
     const program = `node '/opt/saor'\\''s/scope-check.js'`;
     const postShell = [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${program} post-shell`, timeout: 30 }] }];
 
-    expect(settings.hooks.PreToolUse).toHaveLength(1);
     expect(settings.hooks.PreToolUse[0]).toMatchObject({ matcher: '*' });
     expect(settings.hooks.PreToolUse[0]?.hooks[0]?.command.startsWith(`${program} pre-tool || `)).toBe(true);
-    expect(settings.hooks.PostToolUse).toEqual(postShell);
-    expect(settings.hooks.PostToolUseFailure).toEqual(postShell);
+    expect(settings.hooks.PostToolUse[0]).toEqual(postShell[0]);
+    expect(settings.hooks.PostToolUseFailure[0]).toEqual(postShell[0]);
+  });
+
+  it('runs the audit hook around every tool call and when an agent stops', () => {
+    const audit = (mode: string, matcher: string) => ({
+      matcher,
+      hooks: [{ type: 'command', command: `node '/opt/saor/audit-hook.js' ${mode}`, timeout: 30 }],
+    });
+
+    expect(settings.hooks.PreToolUse).toEqual([settings.hooks.PreToolUse[0], audit('tool-invoked', '*')]);
+    expect(settings.hooks.PostToolUse).toEqual([settings.hooks.PostToolUse[0], audit('tool-completed', '*')]);
+    expect(settings.hooks.PostToolUseFailure).toEqual([settings.hooks.PostToolUseFailure[0], audit('tool-completed', '*')]);
+    expect(settings.hooks.SubagentStop).toEqual([audit('usage', '')]);
+    expect(settings.hooks.Stop).toEqual([audit('usage', '')]);
+    expect(settings.hooks.SessionEnd).toEqual([audit('usage', '')]);
   });
 
   describe('the pre-tool hook command, run by a shell', () => {
@@ -208,7 +222,7 @@ describe('host settings', () => {
   it('keeps what a project already has when merged, and adds itself once', () => {
     const existing = {
       model: 'opus',
-      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo own' }] }], Stop: ['kept'] },
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo own' }] }], Notification: ['kept'] },
       permissions: { allow: ['Bash(npm test)'], deny: ['Read(./secrets/**)'] },
       sandbox: { enabled: false, network: { allowedDomains: ['example.com'] }, filesystem: { denyWrite: ['/elsewhere'] } },
     };
@@ -219,7 +233,7 @@ describe('host settings', () => {
     expect(twice).toEqual(once);
     expect(once).toMatchObject({
       model: 'opus',
-      hooks: { Stop: ['kept'] },
+      hooks: { Notification: ['kept'] },
       permissions: { allow: ['Bash(npm test)'] },
       sandbox: { enabled: true, allowUnsandboxedCommands: false, network: { allowedDomains: ['example.com'] } },
     });
@@ -228,7 +242,7 @@ describe('host settings', () => {
       permissions: { deny: string[] };
       sandbox: { filesystem: { denyWrite: string[] } };
     };
-    expect(merged.hooks.PreToolUse).toHaveLength(2);
+    expect(merged.hooks.PreToolUse).toHaveLength(3);
     expect(merged.permissions.deny[0]).toBe('Read(./secrets/**)');
     expect(merged.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/elsewhere', '/project/.sdlc']));
   });

@@ -15,7 +15,7 @@ It writes, inside the project:
 | Path | What |
 |---|---|
 | `.claude/agents/*.md` | The four definitions, filled in. |
-| `.claude/settings.json` | The scope-check hooks, the sandbox settings and the read-deny rules, merged into what is there. |
+| `.claude/settings.json` | The scope-check hooks, the audit hooks, the sandbox settings and the read-deny rules, merged into what is there. |
 | `.sdlc/identities.json` | The identity registry: each agent's file, tool and branch scope. This, not the definition, is what the scope check enforces. |
 | `.saor/standards/` | The standards the definitions point to. A file that already exists is left alone, so a project's own version wins. |
 | `.gitignore` | `.sdlc/` added if it is missing. |

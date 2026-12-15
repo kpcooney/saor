@@ -52,6 +52,8 @@ const TEMPLATES_DIRECTORY = join(HERE, '..', '..', 'host-layer', 'agents');
 const SYSTEM_STANDARDS_DIRECTORY = join(HERE, '..', '..', '..', 'standards');
 /** The built scope-check program the hooks run. */
 const BUILT_SCOPE_CHECK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'scope-check.js');
+/** The built audit-hook program the hooks run. */
+const BUILT_AUDIT_HOOK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'audit-hook.js');
 
 /** What to install, and where. */
 export interface InstallOptions {
@@ -61,6 +63,8 @@ export interface InstallOptions {
   readonly branches?: readonly string[];
   /** Overrides the path of the scope-check program. Defaults to this package's build. */
   readonly scopeCheckProgram?: string;
+  /** Overrides the path of the audit-hook program. Defaults to this package's build. */
+  readonly auditHookProgram?: string;
 }
 
 /** What an install did, as project-relative paths. */
@@ -79,11 +83,14 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     lanes: { ...DEFAULT_LANES, ...options.lanes },
     branches: options.branches ?? DEFAULT_BRANCHES,
     scopeCheckProgram: options.scopeCheckProgram ?? BUILT_SCOPE_CHECK_PROGRAM,
+    auditHookProgram: options.auditHookProgram ?? BUILT_AUDIT_HOOK_PROGRAM,
   };
 
-  if (!existsSync(layer.scopeCheckProgram)) {
-    // Hooks that name a program that is not there block every tool call.
-    throw new Error(`the scope-check program is not built: ${layer.scopeCheckProgram} (run "npm run build" in agents/)`);
+  for (const [what, program] of [['scope-check', layer.scopeCheckProgram], ['audit-hook', layer.auditHookProgram]] as const) {
+    if (!existsSync(program)) {
+      // A missing scope check blocks every tool call; a missing audit hook leaves no trail.
+      throw new Error(`the ${what} program is not built: ${program} (run "npm run build" in agents/)`);
+    }
   }
 
   const written: string[] = [];
