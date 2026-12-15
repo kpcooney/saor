@@ -22,7 +22,8 @@
  *     event exactly (ADR-006) instead of by tool name and time.
  *
  * Like the SDK adapter, this module does no I/O. The caller reads the registry
- * and the branch, and writes the audit event.
+ * and the branch, supplies the function that resolves real paths, and writes
+ * the audit event.
  *
  * See docs/adr/014-host-harness-strategy.md, and docs/adr/010 and 011 for the
  * read, shell and branch rules `evaluateToolCall` applies.
@@ -55,6 +56,13 @@ export interface HostScopeCheckInput {
   readonly registry: IdentityRegistry;
   /** Absolute project root, used to make file paths project-relative. */
   readonly projectRoot: string;
+  /**
+   * Resolves a path to the file it really names, so a symlink or a different
+   * letter case cannot stand in for a path the agent may not touch. When
+   * given, `projectRoot` must be resolved the same way. Omit to compare paths
+   * as written.
+   */
+  readonly resolveRealPath?: (absolutePath: string) => string;
   /** What the project has checked out. Omit when it could not be read. */
   readonly currentBranch?: BranchState;
   readonly now: Date;
@@ -87,6 +95,10 @@ export function checkHostToolCall(input: HostScopeCheckInput): HostScopeDecision
     toolInput: call.toolInput,
     now,
     cwd: input.projectRoot,
+    // A relative path in the call is relative to where the call runs, which
+    // need not be the project root.
+    workingDirectory: call.cwd,
+    ...(input.resolveRealPath !== undefined ? { resolveRealPath: input.resolveRealPath } : {}),
     isBashSandboxed: registry.isBashSandboxed,
     ...(input.currentBranch !== undefined ? { currentBranch: input.currentBranch } : {}),
   });

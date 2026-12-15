@@ -843,3 +843,92 @@ describe('createScopeEnforcementHook — branch scope', () => {
     });
   });
 });
+
+describe('evaluateToolCall — layer state', () => {
+  const everyFile = (): AgentIdentity => identityWith({ files: ['**'] });
+  const write = (filePath: string): ReturnType<typeof evaluateToolCall> =>
+    evaluateToolCall({
+      identity: everyFile(),
+      toolName: 'Write',
+      toolInput: { file_path: filePath },
+      now: NOW,
+      cwd: '/project',
+    });
+
+  it.each([
+    '.sdlc/identities.json',
+    '/project/.sdlc/audit/2026-06-01.jsonl',
+    'src/../.sdlc/identities.json',
+    '.SDLC/identities.json',
+    '.claude/settings.json',
+    '.Claude/Settings.local.json',
+    '.claude/agents/coder.md',
+  ])('blocks a Write to %s even for an agent scoped to every file', (filePath) => {
+    const decision = write(filePath);
+
+    expect(decision).toMatchObject({
+      action: 'block',
+      violation: { eventType: 'scope.violation', reason: expect.stringContaining('layer state') },
+    });
+  });
+
+  it.each(['.env', 'docs/design.md', '.claude/commands/review.md', 'src/.sdlc-notes.md'])(
+    'leaves %s to the agent file scope',
+    (filePath) => {
+      expect(write(filePath).action).toBe('allow');
+    },
+  );
+});
+
+describe('evaluateToolCall — where a path really leads', () => {
+  const inSource = (): AgentIdentity => identityWith({ files: ['src/**'] });
+
+  it('takes a relative path from the working directory of the call, not the project root', () => {
+    const from = (workingDirectory: string, filePath: string): string =>
+      evaluateToolCall({
+        identity: inSource(),
+        toolName: 'Write',
+        toolInput: { file_path: filePath },
+        now: NOW,
+        cwd: '/project',
+        workingDirectory,
+      }).action;
+
+    // `src/x.ts` from inside tests/ is tests/src/x.ts.
+    expect(from('/project/tests', 'src/x.ts')).toBe('block');
+    expect(from('/project/src', 'x.ts')).toBe('allow');
+    expect(from('/project/src', '../tests/x.ts')).toBe('block');
+    expect(from('/project/.sdlc', 'identities.json')).toBe('block');
+  });
+
+  it('judges a write by the file a symlink leads to', () => {
+    const resolveRealPath = (path: string): string =>
+      path.replace('/project/src/link', '/project/tests').replace('/project/src/state', '/project/.sdlc');
+    const through = (filePath: string): string =>
+      evaluateToolCall({
+        identity: inSource(),
+        toolName: 'Write',
+        toolInput: { file_path: filePath },
+        now: NOW,
+        cwd: '/project',
+        resolveRealPath,
+      }).action;
+
+    expect(through('/project/src/app.ts')).toBe('allow');
+    expect(through('/project/src/link/app.test.ts')).toBe('block');
+    expect(through('/project/src/state/identities.json')).toBe('block');
+  });
+
+  it('judges a read by the file a symlink leads to', () => {
+    const decision = evaluateToolCall({
+      identity: inSource(),
+      toolName: 'Read',
+      toolInput: { file_path: '/project/src/state/identities.json' },
+      now: NOW,
+      cwd: '/project',
+      resolveRealPath: (path) => path.replace('/project/src/state', '/project/.sdlc'),
+    });
+
+    expect(decision).toMatchObject({ action: 'block', violation: { reason: 'Read target is a protected path' } });
+  });
+});

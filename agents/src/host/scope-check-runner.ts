@@ -30,11 +30,24 @@
  *     A command that rewrites the registry to widen its own scope is reported
  *     for the rewrite and for everything else it changed. This comparison does
  *     not go through git, so it holds when `.sdlc/` is git-ignored.
- *   - **It is still detection.** A rewritten registry is reported, not put
- *     back: later calls are checked against the file as it now stands. Keeping
- *     the shell from writing to `.sdlc/` and to the state directory is the
- *     host sandbox's job (#85). Where the sandbox does not do that, none of
- *     the above is tamper-proof.
+ *   - **A rewritten registry is put back.** The record holds the registry's
+ *     text, so when a command leaves it changed or gone, `post-shell` restores
+ *     it as well as reporting it, and later calls are checked against the
+ *     scope a person set. A person who edits the registry while an agent's
+ *     command is running has that edit undone, and is told so by the report.
+ *   - **The audit trail and the host's wiring are watched too**, by direct
+ *     comparison: an audit file that a command shortened, rewrote or removed,
+ *     and a change to `.claude/settings.json` or under `.claude/agents/`, are
+ *     reported. They are not put back.
+ *   - **None of this is proof against a shell that can write to the record.**
+ *     The hook and the shell run as the same user; only the host's sandbox
+ *     stands between a command and the state directory, `.sdlc/` and
+ *     `.claude/`. ./sandbox-settings.ts holds the settings that deny the shell
+ *     those paths, and the live check (../verify-host-scope.ts) is what shows
+ *     a given host honors them. Without them a command can forge its record.
+ *   - **Only the time a command runs is covered.** A change made between two
+ *     commands, by a process one of them left behind, is compared against
+ *     nothing.
  *
  * What the program writes back follows the host's hook contract:
  *
@@ -56,9 +69,18 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { z } from 'zod/v4';
 
@@ -114,6 +136,15 @@ const UNKNOWN_PROJECT = 'unknown';
  * is reported whatever the agent's file scope.
  */
 const LAYER_WRITTEN_DIRECTORY = `${AUDIT_DIRECTORY}/`;
+
+/** Where a host is told to run this program, relative to the project root. */
+const HOST_SETTINGS_PATH = '.claude/settings.json';
+
+/** Where a host keeps its definitions of the agents, relative to the project root. */
+const HOST_AGENTS_DIRECTORY = '.claude/agents';
+
+/** Recorded in place of a hash for a file that is not there. */
+const ABSENT = 'absent';
 
 /**
  * Environment variable naming the project root. Hosts export it to hooks; when
@@ -192,7 +223,9 @@ interface CheckContext {
 
 function loadContext(invocation: ScopeCheckInvocation): CheckContext {
   const call = parseHostToolCall(invocation.stdin);
-  const projectRoot = invocation.environment[PROJECT_DIR_VARIABLE] ?? call.cwd;
+  // Resolved, because every path in a call is resolved before it is compared
+  // with this one.
+  const projectRoot = realPathOf(resolve(invocation.environment[PROJECT_DIR_VARIABLE] ?? call.cwd));
   const registryPath = join(projectRoot, IDENTITY_REGISTRY_PATH);
 
   let registryText: string | undefined;
@@ -226,6 +259,7 @@ async function preTool(context: CheckContext): Promise<ScopeCheckOutcome> {
     call,
     registry,
     projectRoot,
+    resolveRealPath: realPathOf,
     // Read at every call, not once: a person may switch branches mid-session.
     currentBranch: readBranchState(projectRoot, readTextFileOrUndefined),
     now: context.now(),
@@ -251,7 +285,12 @@ async function preTool(context: CheckContext): Promise<ScopeCheckOutcome> {
     // A failure to save the record throws, and so blocks the command: a shell
     // command that cannot be checked afterwards must not run.
     const snapshot = gitWorkingTree(projectRoot).takeSnapshot();
-    const record: ShellRecord = { registryText, ...(snapshot !== undefined ? { snapshot } : {}) };
+    const record: ShellRecord = {
+      registryText,
+      wiring: wiringState(projectRoot),
+      audit: auditState(projectRoot),
+      ...(snapshot !== undefined ? { snapshot } : {}),
+    };
     mkdirSync(dirname(context.shellRecordPath), { recursive: true, mode: 0o700 });
     writeFileSync(context.shellRecordPath, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
   }
@@ -278,10 +317,21 @@ async function postShell(context: CheckContext): Promise<ScopeCheckOutcome> {
     return reportUnchecked(context, 'the calling agent is not one the registry defined before the command');
   }
 
+  // Compared directly, not through git: `.sdlc/` is usually git-ignored, and a
+  // host's local settings can be.
   const outside = new Set<string>();
+  const restored: string[] = [];
   if (context.registryText !== record.registryText) {
-    // Compared directly, not through git: `.sdlc/` is usually git-ignored.
     outside.add(IDENTITY_REGISTRY_PATH);
+    if (restoreRegistry(context, record.registryText)) {
+      restored.push(IDENTITY_REGISTRY_PATH);
+    }
+  }
+  for (const path of differingKeys(record.wiring, wiringState(projectRoot))) {
+    outside.add(path);
+  }
+  for (const path of damagedAuditFiles(projectRoot, record.audit)) {
+    outside.add(path);
   }
 
   if (record.snapshot !== undefined) {
@@ -315,11 +365,13 @@ async function postShell(context: CheckContext): Promise<ScopeCheckOutcome> {
       detection: 'working-tree-diff',
       changedPaths: paths,
       allowedFiles: [...identity.scope.files],
+      ...(restored.length > 0 ? { restoredPaths: restored } : {}),
       ...(command !== undefined ? { command } : {}),
     },
     feedback:
       `That command changed files outside the scope of the ${call.agentType ?? 'calling'} agent: ` +
       `${paths.join(', ')}. This has been recorded as a scope violation. ` +
+      (restored.length > 0 ? `Put back as it was: ${restored.join(', ')}. ` : '') +
       'Do not change those files again, and do not try to undo the change yourself: ' +
       'stop and report it, naming the files.',
   });
@@ -442,6 +494,156 @@ function shellRecordPathFor(
   return join(stateDirectory, projectKey, 'shell-records', name);
 }
 
+/**
+ * The path of the file an absolute path really names: symlinks followed, and
+ * spelled as it is on disk. The part of the path that does not exist yet is
+ * kept as written, under the real path of the nearest directory that does.
+ *
+ * Throws for a symlink that leads nowhere: a write through it would create a
+ * file this function cannot name, so the call cannot be checked.
+ */
+function realPathOf(absolutePath: string): string {
+  const missing: string[] = [];
+  let existing = absolutePath;
+  for (;;) {
+    try {
+      return join(realpathSync.native(existing), ...missing);
+    } catch {
+      if (isSymlink(existing)) {
+        throw new Error(`${existing} is a symbolic link that cannot be followed`);
+      }
+    }
+    const parent = dirname(existing);
+    if (parent === existing) {
+      return absolutePath;
+    }
+    missing.unshift(basename(existing));
+    existing = parent;
+  }
+}
+
+function isSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function hashOf(content: Buffer): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/**
+ * A content hash of each file a host is wired up by: its settings file and its
+ * agent definitions. Keyed by project-relative path; the settings file is
+ * always present in the result, as absent when there is none.
+ */
+function wiringState(projectRoot: string): Record<string, string> {
+  const state: Record<string, string> = {};
+  const record = (relativePath: string): void => {
+    try {
+      state[relativePath] = hashOf(readFileSync(join(projectRoot, relativePath)));
+    } catch {
+      state[relativePath] = ABSENT;
+    }
+  };
+
+  record(HOST_SETTINGS_PATH);
+  let definitions: string[];
+  try {
+    definitions = readdirSync(join(projectRoot, HOST_AGENTS_DIRECTORY), { recursive: true, encoding: 'utf8' });
+  } catch {
+    definitions = [];
+  }
+  for (const name of definitions) {
+    record(`${HOST_AGENTS_DIRECTORY}/${name.replace(/\\/g, '/')}`);
+  }
+  return state;
+}
+
+/** The keys whose values differ between two states, or that only one has. Sorted. */
+function differingKeys(
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>,
+): string[] {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...keys]
+    .filter((key) => (Object.hasOwn(before, key) ? before[key] : ABSENT) !== (Object.hasOwn(after, key) ? after[key] : ABSENT))
+    .sort();
+}
+
+/** The length and content hash of every audit file, keyed by file name. */
+function auditState(projectRoot: string): Record<string, { size: number; sha256: string }> {
+  const auditDirectory = join(projectRoot, AUDIT_DIRECTORY);
+  let names: string[];
+  try {
+    names = readdirSync(auditDirectory);
+  } catch {
+    return {};
+  }
+  const state: Record<string, { size: number; sha256: string }> = {};
+  for (const name of names) {
+    try {
+      const content = readFileSync(join(auditDirectory, name));
+      state[name] = { size: content.length, sha256: hashOf(content) };
+    } catch {
+      // Not a readable file: nothing to hold a later state against.
+    }
+  }
+  return state;
+}
+
+/**
+ * The audit files that no longer begin with what they held before. The trail
+ * is append-only, and other hooks append to it while a command runs, so a file
+ * may have grown; it may not have shrunk, changed, or gone. Project-relative
+ * paths, sorted.
+ */
+function damagedAuditFiles(
+  projectRoot: string,
+  before: Readonly<Record<string, { size: number; sha256: string }>>,
+): string[] {
+  const damaged: string[] = [];
+  for (const [name, was] of Object.entries(before)) {
+    let isIntact: boolean;
+    try {
+      const content = readFileSync(join(projectRoot, AUDIT_DIRECTORY, name));
+      isIntact = content.length >= was.size && hashOf(content.subarray(0, was.size)) === was.sha256;
+    } catch {
+      isIntact = false;
+    }
+    if (!isIntact) {
+      damaged.push(`${AUDIT_DIRECTORY}/${name}`);
+    }
+  }
+  return damaged.sort();
+}
+
+/**
+ * Put the identity registry back as it was before a command. Returns whether
+ * it was.
+ *
+ * Whatever is at the registry's path is removed first and the file created
+ * anew, and nothing is written unless `.sdlc/` is a real directory of this
+ * project: this runs outside the host's sandbox, and must not be led through a
+ * symlink the command left behind to write somewhere else.
+ */
+function restoreRegistry(context: CheckContext, registryText: string): boolean {
+  try {
+    const directory = dirname(context.registryPath);
+    mkdirSync(directory, { recursive: true });
+    if (isSymlink(directory) || realpathSync.native(directory) !== directory) {
+      return false;
+    }
+    rmSync(context.registryPath, { recursive: true, force: true });
+    writeFileSync(context.registryPath, registryText, { encoding: 'utf8', flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A path as git reports it: relative, and not climbing out of the project. */
 const projectRelativePathSchema = z
   .string()
@@ -450,6 +652,8 @@ const projectRelativePathSchema = z
 
 const shellRecordSchema = z.strictObject({
   registryText: z.string(),
+  wiring: z.record(projectRelativePathSchema, z.string()),
+  audit: z.record(z.string(), z.strictObject({ size: z.number().int().nonnegative(), sha256: z.string() })),
   snapshot: z
     .strictObject({
       head: z.string().regex(COMMIT_ID_PATTERN).optional(),
