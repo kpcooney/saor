@@ -1,0 +1,339 @@
+/**
+ * agents/src/host/project-layer.ts
+ *
+ * What the host layer consists of in one project: the four agents of ADR-014,
+ * and the files that make a host run them inside their scope. Everything here
+ * is a pure description or a pure function of one; ./install.ts does the
+ * reading and writing.
+ *
+ * One description, two outputs. An agent appears to the host twice:
+ *
+ *   - as a **definition** (`.claude/agents/<name>.md`), which tells the host
+ *     what the agent is for and which tools to give it, and
+ *   - as an **identity** in the registry (`.sdlc/identities.json`), which is
+ *     what the scope check holds its tool calls to.
+ *
+ * {@link HOST_AGENTS} is the single description both are written from. The
+ * prose of a definition lives in a template (../../host-layer/agents/); its
+ * tool list is checked against this description by a test, so a definition
+ * cannot offer a tool the registry would refuse, or the other way round.
+ *
+ * Shell access follows decision 1 of the port map
+ * (docs/architecture/host-layer-port-map.md): the coordinator and the
+ * architect have no shell; the coder and the tester share the session's
+ * sandbox, and what they change through it is checked after the fact.
+ *
+ * See docs/adr/014-host-harness-strategy.md.
+ */
+
+import { PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
+
+import { hostSandboxSettings, type HostSandboxSettings } from './sandbox-settings.js';
+
+/** Which part of a project an agent may write to. */
+export type AgentLane = 'docs' | 'source' | 'tests';
+
+/** One agent of the host layer. */
+export interface HostAgent {
+  /** The name the host knows it by, and reports to hooks as `agent_type`. */
+  readonly name: string;
+  readonly type: 'coordinator' | 'specialist';
+  readonly role: string;
+  /** The agent that calls it, or `undefined` for the one the human starts. */
+  readonly calledBy?: string;
+  readonly purpose: string;
+  /** The part of the project it may write to. Omitted: it may write nothing. */
+  readonly lane?: AgentLane;
+  /** The tools its definition gives it, as written in the definition's `tools` line. */
+  readonly definitionTools: readonly string[];
+  /** The tool names the scope check lets it call. */
+  readonly scopeTools: readonly string[];
+  /** The standards it reads, relative to the installed standards directory. */
+  readonly standards: readonly string[];
+}
+
+const READ_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob'];
+const EDIT_TOOLS: readonly string[] = ['Write', 'Edit'];
+
+/** The specialists, in the order a task usually calls them. */
+const SPECIALIST_NAMES = ['architect', 'coder', 'tester'] as const;
+
+/** The four agents of the first test (ADR-014). */
+export const HOST_AGENTS: readonly HostAgent[] = [
+  {
+    name: 'coordinator',
+    type: 'coordinator',
+    role: 'product-owner',
+    purpose: 'Decide what happens next, brief the specialists, and judge what comes back',
+    definitionTools: [`Agent(${SPECIALIST_NAMES.join(', ')})`, ...READ_TOOLS],
+    // Hosts have called the sub-agent tool both names.
+    scopeTools: [...READ_TOOLS, 'Agent', 'Task'],
+    standards: ['process-standards/git-workflow.md', 'documentation-standards/issue-format.md'],
+  },
+  {
+    name: 'architect',
+    type: 'specialist',
+    role: 'architect',
+    calledBy: 'coordinator',
+    purpose: 'Design the change and record the decisions',
+    lane: 'docs',
+    definitionTools: [...READ_TOOLS, ...EDIT_TOOLS],
+    scopeTools: [...READ_TOOLS, ...EDIT_TOOLS],
+    standards: ['documentation-standards/adr-format.md', 'coding-standards/code-clarity.md'],
+  },
+  {
+    name: 'coder',
+    type: 'specialist',
+    role: 'coder',
+    calledBy: 'coordinator',
+    purpose: 'Check the design against the code, then implement it',
+    lane: 'source',
+    definitionTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
+    scopeTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
+    standards: [
+      'coding-standards/code-clarity.md',
+      'documentation-standards/code-documentation-format.md',
+      'documentation-standards/commit-conventions.md',
+    ],
+  },
+  {
+    name: 'tester',
+    type: 'specialist',
+    role: 'tester',
+    calledBy: 'coordinator',
+    purpose: 'Write and run the tests for the change',
+    lane: 'tests',
+    definitionTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
+    scopeTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
+    standards: ['process-standards/testing-requirements.md', 'coding-standards/code-clarity.md'],
+  },
+];
+
+/** Where the layer's files go in a project, relative to its root. */
+export const HOST_AGENTS_DIRECTORY = '.claude/agents';
+export const HOST_SETTINGS_PATH = '.claude/settings.json';
+/**
+ * Where the standards the definitions point to are copied. Not under `.sdlc/`,
+ * which no agent may read, and not under a lane, so no agent may change them.
+ */
+export const STANDARDS_DIRECTORY = '.saor/standards';
+
+/** How the layer is fitted to one project. */
+export interface ProjectLayerOptions {
+  /** Absolute project root. */
+  readonly projectRoot: string;
+  /** Stamped onto audit events. */
+  readonly projectId: string;
+  /** Globs for each lane, relative to the project root. */
+  readonly lanes: Readonly<Record<AgentLane, readonly string[]>>;
+  /** Branches an agent may write on. */
+  readonly branches: readonly string[];
+  /** Absolute path of the built scope-check program a hook runs. */
+  readonly scopeCheckProgram: string;
+}
+
+/** The lanes used when a project names none. */
+export const DEFAULT_LANES: Readonly<Record<AgentLane, readonly string[]>> = {
+  docs: ['docs/**'],
+  source: ['src/**'],
+  tests: ['tests/**'],
+};
+
+/** Any branch named `<issue>/<description>`, the project's feature-branch form. */
+export const DEFAULT_BRANCHES: readonly string[] = ['*/*'];
+
+/** The human every delegation chain starts from. */
+const HUMAN = 'human:local';
+
+/**
+ * The identity registry for a project, as the object to write to
+ * `.sdlc/identities.json`. It is in the form
+ * `parseIdentityRegistry` (./identity-registry.ts) reads.
+ */
+export function buildHostRegistry(options: ProjectLayerOptions): Record<string, unknown> {
+  return {
+    projectId: options.projectId,
+    human: HUMAN,
+    // True because buildHostSettings turns the host's sandbox on and refuses
+    // to run a shell command outside it.
+    isBashSandboxed: true,
+    agents: Object.fromEntries(
+      HOST_AGENTS.map((agent) => [
+        agent.name,
+        {
+          type: agent.type,
+          role: agent.role,
+          delegatedBy: agent.calledBy ?? HUMAN,
+          purpose: agent.purpose,
+          scope: {
+            files: agent.lane === undefined ? [] : [...options.lanes[agent.lane]],
+            branches: [...options.branches],
+            tools: [...agent.scopeTools],
+          },
+          standards: agent.standards.map((standard) => `${STANDARDS_DIRECTORY}/${standard}`),
+        },
+      ]),
+    ),
+  };
+}
+
+/** A host hook entry: which tool calls it runs for, and what it runs. */
+interface HookEntry {
+  readonly matcher: string;
+  readonly hooks: readonly { readonly type: 'command'; readonly command: string; readonly timeout: number }[];
+}
+
+/** The part of a host settings file the layer owns. */
+export interface HostLayerSettings {
+  readonly hooks: Readonly<Record<'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure', readonly HookEntry[]>>;
+  readonly sandbox: HostSandboxSettings;
+  readonly permissions: { readonly deny: readonly string[] };
+}
+
+/** Seconds a host waits for one run of the scope check. */
+const HOOK_TIMEOUT_SECONDS = 30;
+
+/**
+ * The settings that make a host run the scope check and confine the shell:
+ *
+ *   - the scope check before every tool call, and after every shell command
+ *     whether it succeeded or failed;
+ *   - the sandbox settings of ./sandbox-settings.ts;
+ *   - a read-deny rule for every protected path, which keeps those files out
+ *     of a directory sweep the scope check would not see file by file.
+ */
+export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettings {
+  const hook = (mode: string, matcher: string): HookEntry => ({
+    matcher,
+    hooks: [
+      {
+        type: 'command',
+        command: `node ${shellQuote(options.scopeCheckProgram)} ${mode}`,
+        timeout: HOOK_TIMEOUT_SECONDS,
+      },
+    ],
+  });
+
+  return {
+    hooks: {
+      PreToolUse: [hook('pre-tool', '*')],
+      PostToolUse: [hook('post-shell', 'Bash')],
+      PostToolUseFailure: [hook('post-shell', 'Bash')],
+    },
+    sandbox: hostSandboxSettings(options.projectRoot),
+    permissions: { deny: PROTECTED_PROJECT_GLOBS.map((glob) => `Read(./${glob})`) },
+  };
+}
+
+/** Quote a path for a POSIX shell, so nothing in it is expanded. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Merge the layer's settings into a project's existing settings file.
+ *
+ * Other keys are kept. Hooks and deny rules the project already has are kept
+ * and the layer's added after them, once. The sandbox block is the layer's:
+ * a project setting that left the shell unsandboxed would undo the scope
+ * check, so those keys are overwritten, and the project's own `denyWrite`
+ * entries are kept beside the layer's.
+ */
+export function mergeHostSettings(
+  existing: Readonly<Record<string, unknown>>,
+  layer: HostLayerSettings,
+): Record<string, unknown> {
+  const existingHooks = asRecord(existing['hooks']);
+  const hooks: Record<string, unknown> = { ...existingHooks };
+  for (const [event, entries] of Object.entries(layer.hooks)) {
+    hooks[event] = unionBy([...asArray(existingHooks[event]), ...entries]);
+  }
+
+  const existingSandbox = asRecord(existing['sandbox']);
+  const existingFilesystem = asRecord(existingSandbox['filesystem']);
+  const sandbox = {
+    ...existingSandbox,
+    ...layer.sandbox,
+    filesystem: {
+      ...existingFilesystem,
+      denyWrite: unionBy([...asArray(existingFilesystem['denyWrite']), ...layer.sandbox.filesystem.denyWrite]),
+    },
+  };
+
+  const existingPermissions = asRecord(existing['permissions']);
+  const permissions = {
+    ...existingPermissions,
+    deny: unionBy([...asArray(existingPermissions['deny']), ...layer.permissions.deny]),
+  };
+
+  return { ...existing, hooks, sandbox, permissions };
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** The items in order, each kept the first time it appears, compared by content. */
+function unionBy(items: readonly unknown[]): unknown[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = JSON.stringify(item);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The placeholders a definition template may use, and what fills each. */
+function templateValues(options: ProjectLayerOptions): Readonly<Record<string, string>> {
+  const globs = (lane: AgentLane): string => options.lanes[lane].join('`, `');
+  return {
+    docsGlobs: globs('docs'),
+    sourceGlobs: globs('source'),
+    testGlobs: globs('tests'),
+    standardsDir: STANDARDS_DIRECTORY,
+  };
+}
+
+/**
+ * Fill in a definition template for a project. A placeholder the template uses
+ * and this function does not know is an error: a definition must not reach a
+ * host with `{{…}}` still in it.
+ */
+export function renderAgentDefinition(template: string, options: ProjectLayerOptions): string {
+  const values = templateValues(options);
+  return template.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
+    const value = values[name];
+    if (value === undefined) {
+      throw new Error(`agent definition uses an unknown placeholder: {{${name}}}`);
+    }
+    return value;
+  });
+}
+
+/** The `tools` line of a definition's front matter, split into its entries. */
+export function definitionToolsOf(definition: string): string[] {
+  const line = /^tools:\s*(.+)$/m.exec(frontMatterOf(definition));
+  if (line?.[1] === undefined) {
+    return [];
+  }
+  // Split on commas that are not inside the parentheses of `Agent(a, b)`.
+  return line[1].split(/,(?![^(]*\))/).map((tool) => tool.trim());
+}
+
+/** The `name` of a definition's front matter, or `undefined`. */
+export function definitionNameOf(definition: string): string | undefined {
+  return /^name:\s*(.+)$/m.exec(frontMatterOf(definition))?.[1]?.trim();
+}
+
+function frontMatterOf(definition: string): string {
+  return /^---\n([\s\S]*?)\n---/.exec(definition)?.[1] ?? '';
+}

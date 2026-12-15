@@ -1,0 +1,214 @@
+/**
+ * agents/src/host/install.ts
+ *
+ * Installs the host layer into a project: the four agent definitions, the
+ * identity registry, the host settings that run the scope check and confine
+ * the shell, and the standards the definitions point to. ./project-layer.ts
+ * decides what each file holds; this module reads the templates and writes.
+ *
+ * Run as a program:
+ *
+ *     node dist/host/install.js <project-root>
+ *         [--source <glob>]... [--tests <glob>]... [--docs <glob>]...
+ *         [--branch <glob>]... [--project-id <id>]
+ *
+ * What it overwrites and what it leaves:
+ *
+ *   - Agent definitions and the registry are the layer's and are overwritten.
+ *     The registry decides what every agent may do, so a stale one is worse
+ *     than a replaced one.
+ *   - The host settings file is merged into, not replaced.
+ *   - A standards file that already exists is left alone: that is how a
+ *     project overrides a system default.
+ *
+ * See ../../host-layer/README.md and docs/adr/014-host-harness-strategy.md.
+ */
+
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry } from './identity-registry.js';
+import {
+  buildHostRegistry,
+  buildHostSettings,
+  DEFAULT_BRANCHES,
+  DEFAULT_LANES,
+  HOST_AGENTS,
+  HOST_AGENTS_DIRECTORY,
+  HOST_SETTINGS_PATH,
+  mergeHostSettings,
+  renderAgentDefinition,
+  STANDARDS_DIRECTORY,
+  type AgentLane,
+  type ProjectLayerOptions,
+} from './project-layer.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** The definition templates. Two levels up from `src/host` and from `dist/host` alike. */
+const TEMPLATES_DIRECTORY = join(HERE, '..', '..', 'host-layer', 'agents');
+/** The system default standards, at the repository root. */
+const SYSTEM_STANDARDS_DIRECTORY = join(HERE, '..', '..', '..', 'standards');
+/** The built scope-check program the hooks run. */
+const BUILT_SCOPE_CHECK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'scope-check.js');
+
+/** What to install, and where. */
+export interface InstallOptions {
+  readonly projectRoot: string;
+  readonly projectId?: string;
+  readonly lanes?: Partial<Readonly<Record<AgentLane, readonly string[]>>>;
+  readonly branches?: readonly string[];
+  /** Overrides the path of the scope-check program. Defaults to this package's build. */
+  readonly scopeCheckProgram?: string;
+}
+
+/** What an install did, as project-relative paths. */
+export interface InstallResult {
+  readonly written: readonly string[];
+  /** Standards files that were already there and were left alone. */
+  readonly kept: readonly string[];
+}
+
+/** Install the host layer into a project. Throws if the project root does not exist. */
+export function installHostLayer(options: InstallOptions): InstallResult {
+  const projectRoot = realpathSync(resolve(options.projectRoot));
+  const layer: ProjectLayerOptions = {
+    projectRoot,
+    projectId: options.projectId ?? basename(projectRoot),
+    lanes: { ...DEFAULT_LANES, ...options.lanes },
+    branches: options.branches ?? DEFAULT_BRANCHES,
+    scopeCheckProgram: options.scopeCheckProgram ?? BUILT_SCOPE_CHECK_PROGRAM,
+  };
+
+  const written: string[] = [];
+  const kept: string[] = [];
+  const write = (relativePath: string, content: string): void => {
+    const absolutePath = join(projectRoot, relativePath);
+    mkdirSync(dirname(absolutePath), { recursive: true });
+    writeFileSync(absolutePath, content, 'utf8');
+    written.push(relativePath);
+  };
+
+  for (const agent of HOST_AGENTS) {
+    const template = readFileSync(join(TEMPLATES_DIRECTORY, `${agent.name}.md`), 'utf8');
+    write(`${HOST_AGENTS_DIRECTORY}/${agent.name}.md`, renderAgentDefinition(template, layer));
+  }
+
+  const registryText = `${JSON.stringify(buildHostRegistry(layer), null, 2)}\n`;
+  // Parsed before it is written: a registry the scope check would reject
+  // blocks every tool call in the project.
+  parseIdentityRegistry(registryText);
+  write(IDENTITY_REGISTRY_PATH, registryText);
+
+  const settings = mergeHostSettings(readJsonObject(join(projectRoot, HOST_SETTINGS_PATH)), buildHostSettings(layer));
+  write(HOST_SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`);
+
+  for (const standard of new Set(HOST_AGENTS.flatMap((agent) => agent.standards))) {
+    const relativePath = `${STANDARDS_DIRECTORY}/${standard}`;
+    if (existsSync(join(projectRoot, relativePath))) {
+      kept.push(relativePath);
+    } else {
+      write(relativePath, readFileSync(join(SYSTEM_STANDARDS_DIRECTORY, standard), 'utf8'));
+    }
+  }
+
+  if (ignoreLayerState(projectRoot)) {
+    written.push('.gitignore');
+  }
+  return { written, kept };
+}
+
+/** A JSON object read from a file, or `{}` when there is no file. Throws when the file is not a JSON object. */
+function readJsonObject(path: string): Record<string, unknown> {
+  if (!existsSync(path)) {
+    return {};
+  }
+  const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`${path} is not a JSON object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/** Make sure git ignores `.sdlc/`. Returns whether `.gitignore` was changed. */
+function ignoreLayerState(projectRoot: string): boolean {
+  const path = join(projectRoot, '.gitignore');
+  const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  if (current.split('\n').some((line) => line.trim() === '.sdlc/' || line.trim() === '.sdlc')) {
+    return false;
+  }
+  const separator = current.length === 0 || current.endsWith('\n') ? '' : '\n';
+  writeFileSync(path, `${current}${separator}.sdlc/\n`, 'utf8');
+  return true;
+}
+
+const LANE_FLAGS: Readonly<Record<string, AgentLane>> = {
+  '--source': 'source',
+  '--tests': 'tests',
+  '--docs': 'docs',
+};
+
+/** Read the program's arguments. Throws, with what is wrong, when they cannot be read. */
+export function parseInstallArguments(argv: readonly string[]): InstallOptions {
+  let projectRoot: string | undefined;
+  let projectId: string | undefined;
+  const lanes: Partial<Record<AgentLane, string[]>> = {};
+  const branches: string[] = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index] ?? '';
+    if (!argument.startsWith('--')) {
+      if (projectRoot !== undefined) {
+        throw new Error(`expected one project root, got "${projectRoot}" and "${argument}"`);
+      }
+      projectRoot = argument;
+      continue;
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith('--')) {
+      throw new Error(`${argument} needs a value`);
+    }
+    index += 1;
+    const lane = LANE_FLAGS[argument];
+    if (lane !== undefined) {
+      (lanes[lane] ??= []).push(value);
+    } else if (argument === '--branch') {
+      branches.push(value);
+    } else if (argument === '--project-id') {
+      projectId = value;
+    } else {
+      throw new Error(`unknown option ${argument}`);
+    }
+  }
+
+  if (projectRoot === undefined) {
+    throw new Error('expected a project root');
+  }
+  return {
+    projectRoot,
+    lanes,
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...(branches.length > 0 ? { branches } : {}),
+  };
+}
+
+function main(): void {
+  try {
+    const result = installHostLayer(parseInstallArguments(process.argv.slice(2)));
+    for (const path of result.written) {
+      console.log(`wrote  ${path}`);
+    }
+    for (const path of result.kept) {
+      console.log(`kept   ${path}`);
+    }
+    console.log('\nStart a session in the project as the coordinator: claude --agent coordinator');
+  } catch (error) {
+    console.error(`install: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

@@ -1,0 +1,25 @@
+# host-layer
+
+What gets installed into a project so that Saor runs there as a layer on a host harness ([ADR-014](../../docs/adr/014-host-harness-strategy.md)). The host is Claude Code.
+
+- **`agents/`** — the definitions of the four agents, as the host reads them: a product-owner `coordinator` with no edit tools, and three specialists it calls — `architect`, `coder`, `tester`. Each file is a template: `{{sourceGlobs}}`, `{{testGlobs}}`, `{{docsGlobs}}` and `{{standardsDir}}` are filled in for the project at install time.
+
+The installer is `agents/src/host/install.ts`. From `agents/`, after `npm run build`:
+
+```
+node dist/host/install.js <project-root> [--source <glob>]... [--tests <glob>]... [--docs <glob>]...
+```
+
+It writes, inside the project:
+
+| Path | What |
+|---|---|
+| `.claude/agents/*.md` | The four definitions, filled in. |
+| `.claude/settings.json` | The scope-check hooks, the sandbox settings and the read-deny rules, merged into what is there. |
+| `.sdlc/identities.json` | The identity registry: each agent's file, tool and branch scope. This, not the definition, is what the scope check enforces. |
+| `.saor/standards/` | The standards the definitions point to. A file that already exists is left alone, so a project's own version wins. |
+| `.gitignore` | `.sdlc/` added if it is missing. |
+
+A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
+
+A session has to be started as the coordinator for it to have an identity: `claude --agent coordinator`. A session started any other way is denied every tool call by the scope check.

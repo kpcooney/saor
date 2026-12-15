@@ -21,7 +21,7 @@ describe('host sandbox settings', () => {
     });
   });
 
-  it('denies the shell the registry, the audit trail, the host settings and the agent definitions', () => {
+  it('denies the shell the registry, the audit trail, the host settings, the agent definitions and the standards', () => {
     const denied = hostSandboxSettings('/project').filesystem.denyWrite;
 
     expect(denied).toEqual([
@@ -29,6 +29,7 @@ describe('host sandbox settings', () => {
       '/project/.claude/settings.json',
       '/project/.claude/settings.local.json',
       '/project/.claude/agents',
+      '/project/.saor',
     ]);
     expect(IDENTITY_REGISTRY_PATH.startsWith('.sdlc/')).toBe(true);
     expect(AUDIT_DIRECTORY.startsWith('.sdlc/')).toBe(true);
