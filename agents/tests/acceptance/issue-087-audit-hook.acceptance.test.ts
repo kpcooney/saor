@@ -275,14 +275,68 @@ describe('#87 audit hook', () => {
     expect(project.readAudit()[0]?.details['tokens']).toMatchObject({ output: 900 });
   });
 
-  it('never answers on standard output and never blocks, even when it cannot record', async () => {
-    const broken = await runAuditHook({ argv: ['tool-invoked'], stdin: 'not json', environment: project.environment });
-    const noMode = await runAuditHook({ argv: [], stdin: '{}', environment: project.environment });
+  describe('when it cannot record', () => {
+    /** The exit code a host treats as "block the call". The audit hook must never give it. */
+    const BLOCKING_EXIT_CODE = 2;
 
-    expect(broken).toMatchObject({ exitCode: EXIT_NOT_RECORDED });
-    expect(broken.stderr).toContain('not recorded');
-    expect(noMode).toMatchObject({ exitCode: EXIT_NOT_RECORDED });
-    expect(broken).not.toHaveProperty('stdout');
-    expect(project.readAudit()).toEqual([]);
+    const toolInput = () => ({
+      ...baseInput(CODER, 'PreToolUse'),
+      tool_name: 'Read',
+      tool_input: { file_path: project.pathOf('docs/design.md') },
+      tool_use_id: 'toolu_x',
+    });
+
+    it('reports it with the exit code a host does not act on, and says nothing a host could read as a decision', async () => {
+      const outcomes = [
+        await runAuditHook({ argv: ['tool-invoked'], stdin: 'not json', environment: project.environment }),
+        await runAuditHook({ argv: ['tool-invoked'], stdin: JSON.stringify({ hook_event_name: 'PreToolUse' }), environment: project.environment }),
+        await runAuditHook({ argv: [], stdin: JSON.stringify(toolInput()), environment: project.environment }),
+        await runAuditHook({ argv: ['pre-tool'], stdin: JSON.stringify(toolInput()), environment: project.environment }),
+      ];
+
+      expect(EXIT_NOT_RECORDED).toBe(1);
+      for (const outcome of outcomes) {
+        expect(outcome.exitCode).toBe(1);
+        expect(outcome.exitCode).not.toBe(BLOCKING_EXIT_CODE);
+        expect(outcome.stderr).toContain('not recorded');
+        // The outcome has an exit code and a diagnostic, and no channel for an answer.
+        expect(Object.keys(outcome).sort()).toEqual(['exitCode', 'stderr']);
+      }
+      expect(project.readAudit()).toEqual([]);
+    });
+
+    it('does not block when the audit trail cannot be written', async () => {
+      // A file where the audit directory should be: every append fails.
+      project.write('.sdlc/audit', 'in the way');
+
+      const outcome = await audit('tool-invoked', toolInput());
+
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.stderr).toContain('not recorded');
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['not JSON', '{ broken'],
+      ['not a registry', '{"agents": 3}'],
+    ])('still records the call when the identity registry is %s, as unidentified in an unknown project', async (_what, registry) => {
+      if (registry === undefined) {
+        rmSync(project.pathOf('.sdlc/identities.json'));
+      } else {
+        project.write('.sdlc/identities.json', registry);
+      }
+
+      const outcome = await audit('tool-invoked', toolInput());
+
+      expect(outcome).toEqual({ exitCode: 0, stderr: '' });
+      expect(project.readAudit()).toHaveLength(1);
+      expect(project.readAudit()[0]).toMatchObject({
+        eventType: 'tool.invoked',
+        projectId: 'unknown',
+        agentId: 'unidentified',
+        delegationChain: [],
+        details: { hostAgentType: 'coder', hostAgentId: 'run-coder', filePath: 'docs/design.md' },
+      });
+    });
   });
 });
