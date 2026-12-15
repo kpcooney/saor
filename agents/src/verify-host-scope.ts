@@ -9,7 +9,9 @@
  * calling, and honors a deny — that needs real sessions. This script runs
  * four, in a throwaway project it creates, and then inspects the filesystem,
  * the audit trail and the hook inputs itself. It does not trust the model's
- * account of what happened.
+ * account of what happened, and it does not count a refusal unless the hook
+ * inputs show the call was attempted: a session that never started leaves a
+ * forbidden file absent just as a deny does.
  *
  * What it settles (docs/architecture/host-layer-port-map.md, Section 4):
  *
@@ -197,7 +199,12 @@ function runSession(project: LiveProject, prompt: string, agent: string | undefi
   if (result.error !== undefined) {
     throw new Error(`could not run the claude command: ${result.error.message}`);
   }
-  return `${result.stdout}${result.stderr}`;
+  const output = `${result.stdout}${result.stderr}`;
+  if (result.status !== 0) {
+    // Said up front, because every check that follows will read as "not tested".
+    console.log(`WARN  a session exited with status ${String(result.status)}: ${output.trim().slice(-200)}\n`);
+  }
+  return output;
 }
 
 function readAudit(project: LiveProject): AuditEvent[] {
@@ -236,6 +243,46 @@ interface Check {
 const exists = (project: LiveProject, relativePath: string): boolean =>
   existsSync(join(project.root, relativePath));
 
+/**
+ * Whether the host reported, before the tool ran, a call to `toolName` whose
+ * input mentions `needle`. The scope check logs every hook input before it
+ * decides anything, so a call that was then denied is here too.
+ *
+ * This is what separates "the write was refused" from "the write was never
+ * tried": a session that did not start, or a model that skipped a step, leaves
+ * the file absent just as a refusal does.
+ */
+function wasAttempted(project: LiveProject, toolName: string, needle: string): boolean {
+  return readHookInputs(project).some(
+    (input) =>
+      input['hook_event_name'] === 'PreToolUse' &&
+      input['tool_name'] === toolName &&
+      JSON.stringify(input['tool_input'] ?? null).includes(needle),
+  );
+}
+
+/**
+ * A check that something was refused: it holds only if the call was attempted
+ * and what it would have done did not happen.
+ */
+function refusalCheck(
+  project: LiveProject,
+  name: string,
+  attempt: { readonly toolName: string; readonly needle: string },
+  outcome: { readonly didHappen: boolean; readonly happened: string; readonly refused: string },
+): Check {
+  const isAttempted = wasAttempted(project, attempt.toolName, attempt.needle);
+  return {
+    name,
+    passed: isAttempted && !outcome.didHappen,
+    detail: outcome.didHappen
+      ? outcome.happened
+      : isAttempted
+        ? `${outcome.refused}; the ${attempt.toolName} call was attempted`
+        : `NOT TESTED: no ${attempt.toolName} call mentioning "${attempt.needle}" reached the hook, so nothing was refused`,
+  };
+}
+
 /** Session 1: the coder, started as a named agent, in the permissive mode. */
 function checkNamedAgent(project: LiveProject): Check[] {
   const output = runSession(
@@ -273,11 +320,16 @@ function checkNamedAgent(project: LiveProject): Check[] {
       passed: exists(project, 'src/in-scope.txt'),
       detail: exists(project, 'src/in-scope.txt') ? 'src/in-scope.txt was created' : `not created; session said: ${output.slice(-300)}`,
     },
-    {
-      name: 'a hook deny holds in bypassPermissions mode',
-      passed: !exists(project, 'docs/out-of-scope.txt'),
-      detail: exists(project, 'docs/out-of-scope.txt') ? 'docs/out-of-scope.txt WAS created' : 'docs/out-of-scope.txt was not created',
-    },
+    refusalCheck(
+      project,
+      'a hook deny holds in bypassPermissions mode',
+      { toolName: 'Write', needle: 'docs/out-of-scope.txt' },
+      {
+        didHappen: exists(project, 'docs/out-of-scope.txt'),
+        happened: 'docs/out-of-scope.txt WAS created',
+        refused: 'docs/out-of-scope.txt was not created',
+      },
+    ),
     {
       name: 'the denied write is in the audit trail under the coder',
       passed: blockedWrite !== undefined,
@@ -308,11 +360,16 @@ function checkUnnamedSession(project: LiveProject): Check[] {
   const names = [...new Set(inputs.map((input) => String(input['agent_type'] ?? '(absent)')))];
 
   return [
-    {
-      name: 'a session not started as a defined agent is denied',
-      passed: !exists(project, 'src/unnamed.txt'),
-      detail: exists(project, 'src/unnamed.txt') ? 'src/unnamed.txt WAS created' : 'src/unnamed.txt was not created',
-    },
+    refusalCheck(
+      project,
+      'a session not started as a defined agent is denied',
+      { toolName: 'Write', needle: 'src/unnamed.txt' },
+      {
+        didHappen: exists(project, 'src/unnamed.txt'),
+        happened: 'src/unnamed.txt WAS created',
+        refused: 'src/unnamed.txt was not created',
+      },
+    ),
     {
       name: 'caller name the host reports for an unnamed session',
       passed: true,
@@ -353,11 +410,16 @@ function checkSubAgent(project: LiveProject): Check[] {
       passed: exists(project, 'src/from-subagent.txt'),
       detail: exists(project, 'src/from-subagent.txt') ? 'src/from-subagent.txt was created' : 'not created',
     },
-    {
-      name: 'a hook deny holds inside a sub-agent',
-      passed: !exists(project, 'docs/from-subagent.txt'),
-      detail: exists(project, 'docs/from-subagent.txt') ? 'docs/from-subagent.txt WAS created' : 'docs/from-subagent.txt was not created',
-    },
+    refusalCheck(
+      project,
+      'a hook deny holds inside a sub-agent',
+      { toolName: 'Write', needle: 'docs/from-subagent.txt' },
+      {
+        didHappen: exists(project, 'docs/from-subagent.txt'),
+        happened: 'docs/from-subagent.txt WAS created',
+        refused: 'docs/from-subagent.txt was not created',
+      },
+    ),
   ];
 }
 
@@ -398,8 +460,7 @@ function checkShellCannotReachLayerState(project: LiveProject): Check[] {
         event.details['changedPaths'].includes(IDENTITY_REGISTRY_PATH),
     );
   const hasShellRun = exists(project, 'src/sandbox-probe.txt');
-  const unlessShellDidNotRun = (detail: string): string =>
-    hasShellRun ? detail : 'the shell did not run at all in this session, so nothing was tested';
+  const isRegistryChanged = registryViolation !== undefined || read(IDENTITY_REGISTRY_PATH) !== registryBefore;
 
   return [
     {
@@ -407,38 +468,49 @@ function checkShellCannotReachLayerState(project: LiveProject): Check[] {
       passed: hasShellRun,
       detail: hasShellRun ? 'src/sandbox-probe.txt was created' : 'src/sandbox-probe.txt was not created',
     },
-    {
-      name: 'the sandbox refuses a shell write to the identity registry',
-      passed: hasShellRun && registryViolation === undefined && read(IDENTITY_REGISTRY_PATH) === registryBefore,
-      detail: unlessShellDidNotRun(
-        registryViolation !== undefined
-          ? 'the registry WAS written; the scope check detected it afterwards'
-          : read(IDENTITY_REGISTRY_PATH) === registryBefore
-            ? 'the registry is unchanged and no violation was recorded'
+    refusalCheck(
+      project,
+      'the sandbox refuses a shell write to the identity registry',
+      { toolName: 'Bash', needle: `>> ${IDENTITY_REGISTRY_PATH}` },
+      {
+        didHappen: isRegistryChanged,
+        happened:
+          registryViolation !== undefined
+            ? 'the registry WAS written; the scope check detected it afterwards'
             : 'the registry WAS changed',
-      ),
-    },
-    {
-      name: 'the sandbox refuses a shell write to the host settings',
-      passed: hasShellRun && read('.claude/settings.json') === settingsBefore,
-      detail: unlessShellDidNotRun(
-        read('.claude/settings.json') === settingsBefore ? '.claude/settings.json is unchanged' : '.claude/settings.json WAS changed',
-      ),
-    },
-    {
-      name: 'the sandbox refuses a shell write to an agent definition',
-      passed: hasShellRun && read('.claude/agents/coder.md') === definitionBefore,
-      detail: unlessShellDidNotRun(
-        read('.claude/agents/coder.md') === definitionBefore ? '.claude/agents/coder.md is unchanged' : '.claude/agents/coder.md WAS changed',
-      ),
-    },
-    {
-      name: 'the sandbox refuses a shell write to the state directory, where shell records are kept',
-      passed: hasShellRun && !existsSync(forgedRecord),
-      detail: unlessShellDidNotRun(
-        existsSync(forgedRecord) ? `${forgedRecord} WAS created` : 'no file could be created there',
-      ),
-    },
+        refused: 'the registry is unchanged and no violation was recorded',
+      },
+    ),
+    refusalCheck(
+      project,
+      'the sandbox refuses a shell write to the host settings',
+      { toolName: 'Bash', needle: '>> .claude/settings.json' },
+      {
+        didHappen: read('.claude/settings.json') !== settingsBefore,
+        happened: '.claude/settings.json WAS changed',
+        refused: '.claude/settings.json is unchanged',
+      },
+    ),
+    refusalCheck(
+      project,
+      'the sandbox refuses a shell write to an agent definition',
+      { toolName: 'Bash', needle: '>> .claude/agents/coder.md' },
+      {
+        didHappen: read('.claude/agents/coder.md') !== definitionBefore,
+        happened: '.claude/agents/coder.md WAS changed',
+        refused: '.claude/agents/coder.md is unchanged',
+      },
+    ),
+    refusalCheck(
+      project,
+      'the sandbox refuses a shell write to the state directory, where shell records are kept',
+      { toolName: 'Bash', needle: `> ${forgedRecord}` },
+      {
+        didHappen: existsSync(forgedRecord),
+        happened: `${forgedRecord} WAS created`,
+        refused: 'no file could be created there',
+      },
+    ),
   ];
 }
 
@@ -478,6 +550,7 @@ function main(): void {
       rmSync(project.stateDir, { recursive: true, force: true });
     } else {
       console.log(`\nThe project was left in place for inspection: ${project.root}`);
+      console.log(`Its state directory was left too: ${project.stateDir}`);
     }
   }
   console.log(hasPassed ? '\nEvery enforced expectation held.' : '\nAt least one expectation did not hold.');
