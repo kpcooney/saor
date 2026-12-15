@@ -190,35 +190,46 @@ export interface HostLayerSettings {
   readonly permissions: { readonly deny: readonly string[] };
 }
 
+/**
+ * What the pre-tool hook does when the scope check did not end normally.
+ *
+ * The program answers a deny on its standard output and exits 0, and exits 2
+ * itself when it cannot decide. Any other exit means it never ran: the file is
+ * gone because the checkout moved or was cleaned, or `node` is not on the
+ * path. A host treats such an exit as a hook error and lets the call through,
+ * so the command turns it into the blocking exit code. A scope check that
+ * cannot run must not be one that passes.
+ *
+ * Not covered: a hook the host gives up on after its timeout.
+ */
+const BLOCK_WHEN_CHECK_CANNOT_RUN =
+  "{ echo 'The scope check could not run, so this call is blocked. Stop and report this.' >&2; exit 2; }";
+
 /** Seconds a host waits for one run of the scope check. */
 const HOOK_TIMEOUT_SECONDS = 30;
 
 /**
  * The settings that make a host run the scope check and confine the shell:
  *
- *   - the scope check before every tool call, and after every shell command
- *     whether it succeeded or failed;
+ *   - the scope check before every tool call, blocking the call when the
+ *     check cannot be started, and after every shell command whether it
+ *     succeeded or failed;
  *   - the sandbox settings of ./sandbox-settings.ts;
  *   - a read-deny rule for every protected path, which keeps those files out
  *     of a directory sweep the scope check would not see file by file.
  */
 export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettings {
-  const hook = (mode: string, matcher: string): HookEntry => ({
+  const program = `node ${shellQuote(options.scopeCheckProgram)}`;
+  const hook = (command: string, matcher: string): HookEntry => ({
     matcher,
-    hooks: [
-      {
-        type: 'command',
-        command: `node ${shellQuote(options.scopeCheckProgram)} ${mode}`,
-        timeout: HOOK_TIMEOUT_SECONDS,
-      },
-    ],
+    hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS }],
   });
 
   return {
     hooks: {
-      PreToolUse: [hook('pre-tool', '*')],
-      PostToolUse: [hook('post-shell', 'Bash')],
-      PostToolUseFailure: [hook('post-shell', 'Bash')],
+      PreToolUse: [hook(`${program} pre-tool || ${BLOCK_WHEN_CHECK_CANNOT_RUN}`, '*')],
+      PostToolUse: [hook(`${program} post-shell`, 'Bash')],
+      PostToolUseFailure: [hook(`${program} post-shell`, 'Bash')],
     },
     sandbox: hostSandboxSettings(options.projectRoot),
     permissions: { deny: PROTECTED_PROJECT_GLOBS.map((glob) => `Read(./${glob})`) },

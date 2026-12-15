@@ -6,7 +6,9 @@
  * need, and that the definition templates agree with it.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -155,11 +157,46 @@ describe('host settings', () => {
   const settings = buildHostSettings(OPTIONS);
 
   it('runs the scope check before every tool call and after every shell command', () => {
-    expect(settings.hooks.PreToolUse).toEqual([
-      { matcher: '*', hooks: [{ type: 'command', command: `node '/opt/saor'\\''s/scope-check.js' pre-tool`, timeout: 30 }] },
-    ]);
-    expect(settings.hooks.PostToolUse[0]).toMatchObject({ matcher: 'Bash' });
-    expect(settings.hooks.PostToolUseFailure[0]?.hooks[0]?.command).toMatch(/post-shell$/);
+    const program = `node '/opt/saor'\\''s/scope-check.js'`;
+    const postShell = [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${program} post-shell`, timeout: 30 }] }];
+
+    expect(settings.hooks.PreToolUse).toHaveLength(1);
+    expect(settings.hooks.PreToolUse[0]).toMatchObject({ matcher: '*' });
+    expect(settings.hooks.PreToolUse[0]?.hooks[0]?.command.startsWith(`${program} pre-tool || `)).toBe(true);
+    expect(settings.hooks.PostToolUse).toEqual(postShell);
+    expect(settings.hooks.PostToolUseFailure).toEqual(postShell);
+  });
+
+  describe('the pre-tool hook command, run by a shell', () => {
+    const run = (programSource: string | undefined) => {
+      const directory = mkdtempSync(join(tmpdir(), 'saor-hook-command-'));
+      const programPath = join(directory, 'scope-check.js');
+      if (programSource !== undefined) {
+        writeFileSync(programPath, programSource);
+      }
+      const command = buildHostSettings({ ...OPTIONS, scopeCheckProgram: programPath }).hooks.PreToolUse[0]?.hooks[0]?.command ?? '';
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+      rmSync(directory, { recursive: true, force: true });
+      return result;
+    };
+
+    it('blocks the call when the scope-check program is not there', () => {
+      const result = run(undefined);
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('could not run');
+    });
+
+    it('blocks the call when the program dies before deciding', () => {
+      expect(run('process.exit(1);').status).toBe(2);
+    });
+
+    it('passes the answer through untouched when the program ran', () => {
+      const result = run(`process.stdout.write('{"deny":true}');`);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('{"deny":true}');
+    });
   });
 
   it('turns the sandbox on and denies reads of protected paths', () => {

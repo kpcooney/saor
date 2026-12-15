@@ -20,15 +20,35 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
+
+/** A registry from before the install: one agent, allowed everything. */
+const STALE_REGISTRY = {
+  projectId: 'stale',
+  human: 'human:local',
+  isBashSandboxed: true,
+  agents: {
+    coder: {
+      type: 'specialist',
+      role: 'coder',
+      delegatedBy: 'human:local',
+      purpose: 'Anything',
+      scope: { files: ['**'], branches: ['*/*'], tools: ['Read', 'Write', 'Edit', 'Bash', 'Agent'] },
+    },
+  },
+};
 
 describe('#85 agent definitions', () => {
   let project: HostProject;
 
   beforeEach(() => {
     project = createHostProject({ ignoreLayerState: true });
+    // What the fixture leaves is replaced by a registry that lets the coder
+    // write anywhere, so a lane that holds below is the installer's doing.
+    project.write(IDENTITY_REGISTRY_PATH, JSON.stringify(STALE_REGISTRY));
     installHostLayer({ projectRoot: project.root, projectId: 'sample' });
   });
 
@@ -57,6 +77,39 @@ describe('#85 agent definitions', () => {
 
   const write = (agent: string, relativePath: string): Promise<boolean> =>
     isDenied(agent, 'Write', { file_path: project.pathOf(relativePath) });
+
+  it('replaces the registry that was there with one for the four agents', () => {
+    const registry = JSON.parse(project.read(IDENTITY_REGISTRY_PATH)) as {
+      projectId: string;
+      agents: Record<string, { scope: { files: string[] } }>;
+    };
+
+    expect(registry.projectId).toBe('sample');
+    expect(Object.keys(registry.agents)).toEqual(['coordinator', 'architect', 'coder', 'tester']);
+    expect(registry.agents['coder']?.scope.files).toEqual(['src/**']);
+  });
+
+  it('fits the lanes and branches to the project when told to, in the registry and the definitions alike', async () => {
+    installHostLayer({ projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] }, branches: ['release/*'] });
+
+    expect(await write('coder', 'lib/app.ts')).toBe(true); // wrong branch: the fixture is on a feature branch
+    const registry = JSON.parse(project.read(IDENTITY_REGISTRY_PATH)) as {
+      agents: Record<string, { scope: { files: string[]; branches: string[] } }>;
+    };
+    expect(registry.agents['coder']?.scope).toMatchObject({ files: ['lib/**'], branches: ['release/*'] });
+    expect(registry.agents['tester']?.scope.files).toEqual(['tests/**']);
+    expect(project.read('.claude/agents/coder.md')).toContain('`lib/**`');
+
+    installHostLayer({ projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] } });
+    expect(await write('coder', 'lib/app.ts')).toBe(false);
+    expect(await write('coder', 'src/app.ts')).toBe(true);
+  });
+
+  it('refuses to install hooks that name a scope-check program that is not there', () => {
+    expect(() =>
+      installHostLayer({ projectRoot: project.root, scopeCheckProgram: project.pathOf('nope/scope-check.js') }),
+    ).toThrow(/not built/);
+  });
 
   it('installs a definition for each agent, with its lane filled in', () => {
     for (const name of ['coordinator', 'architect', 'coder', 'tester']) {
@@ -132,7 +185,7 @@ describe('#85 agent definitions', () => {
       sandbox: { enabled: boolean; filesystem: { denyWrite: string[] } };
     };
 
-    expect(settings.hooks['PreToolUse']?.[0]?.hooks[0]?.command).toMatch(/scope-check\.js' pre-tool$/);
+    expect(settings.hooks['PreToolUse']?.[0]?.hooks[0]?.command).toMatch(/scope-check\.js' pre-tool \|\| /);
     expect(settings.sandbox.enabled).toBe(true);
     expect(settings.sandbox.filesystem.denyWrite).toContain(project.pathOf('.sdlc'));
   });

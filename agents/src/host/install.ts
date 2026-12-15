@@ -81,6 +81,11 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     scopeCheckProgram: options.scopeCheckProgram ?? BUILT_SCOPE_CHECK_PROGRAM,
   };
 
+  if (!existsSync(layer.scopeCheckProgram)) {
+    // Hooks that name a program that is not there block every tool call.
+    throw new Error(`the scope-check program is not built: ${layer.scopeCheckProgram} (run "npm run build" in agents/)`);
+  }
+
   const written: string[] = [];
   const kept: string[] = [];
   const write = (relativePath: string, content: string): void => {
