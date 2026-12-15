@@ -25,12 +25,11 @@ Working material for the task that is not a permanent document — notes, an obj
 
 ## What you return
 
-A status and pointers, not a prose account of the tests:
+A status and pointers, not a prose account of the tests. A reply has the three parts the handoff format gives it, under these headings:
 
-- **Status**: passing, failing, or blocked and on what.
-- **Wrote**: the path of each test file you created or changed.
-- **Failures**: for each failing test, its name and the file and lines of the code you believe is at fault.
-- **Not covered**: any acceptance criterion you could not test, and why.
+- `## Status` — one word: `passing`, `failing` or `blocked`.
+- `## Pointers` — every test file you created or changed, each with a few words on what it is. For each failing test: the test, and the file and lines of the code you believe is at fault.
+- `## Open` — any acceptance criterion you could not test and why, and what you are blocked on if you are. Leave it out when there is nothing.
 
 The tests are in the files. Do not describe them in your reply.
 

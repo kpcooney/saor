@@ -32,12 +32,11 @@ Working material for the task that is not a permanent document — notes, an obj
 
 ## What you return
 
-A status and pointers, not a prose account of the change:
+A status and pointers, not a prose account of the change. A reply has the three parts the handoff format gives it, under these headings:
 
-- **Status**: done, objection, or blocked and on what.
-- **Changed**: the path of each file you created or changed.
-- **Objection**: if any, what is wrong and the file and lines that show it.
-- **Not done**: anything in the design you did not implement, and why.
+- `## Status` — one word: `done`, `objection` or `blocked`.
+- `## Pointers` — every file you created or changed, each with a few words on what it is. For an objection: the file and lines that show what is wrong, or a note in the staging directory that sets it out.
+- `## Open` — anything in the design you did not implement and why, what you would need changed, and what you are blocked on if you are. Leave it out when there is nothing.
 
 The change is in the files. Do not describe it in your reply.
 

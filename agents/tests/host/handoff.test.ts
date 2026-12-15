@@ -86,6 +86,23 @@ describe('describeReply', () => {
     expect(describeReply('- **Status**: objection\n- **Changed**: nothing')).toMatchObject({ status: 'objection' });
   });
 
+  it.each([
+    ['blocked — the design is not done', 'blocked'],
+    ['failing (3 passing)', 'failing'],
+    ['Done.', 'done'],
+    ['`objection`', 'objection'],
+    ['\npassing\n\nAll done.', 'passing'],
+  ])('takes the first word of %j as the status', (statusText, expected) => {
+    expect(describeReply(`## Status\n${statusText}`).status).toBe(expected);
+  });
+
+  it.each(['not done', 'nearly passing', 'undone', 'the tests are failing', ''])(
+    'has no status for %j, where a known word is not the first',
+    (statusText) => {
+      expect(describeReply(`## Status\n${statusText}`).status).toBeUndefined();
+    },
+  );
+
   it('has no status when the reply gives none of the known ones', () => {
     expect(describeReply('## Status\nmostly there').status).toBeUndefined();
     expect(describeReply('I have done the work.').status).toBeUndefined();
@@ -93,5 +110,34 @@ describe('describeReply', () => {
 
   it('counts listed files as pointers when the reply skipped the heading', () => {
     expect(describeReply('Status: done\n- `src/a.ts`\n- `src/b.ts`').pointers).toBe(2);
+  });
+});
+
+describe('text a model could write to stall the reader', () => {
+  const withinTime = (read: () => unknown): number => {
+    const started = Date.now();
+    read();
+    return Date.now() - started;
+  };
+  const spaces = ' '.repeat(20_000);
+
+  it.each([
+    ['a heading followed by a long run of spaces', `## Status${spaces}x${spaces}\ndone`],
+    ['a bold label followed by a long run of spaces', `**Status**${spaces}:${spaces}x\ndone`],
+    ['a pointer followed by a long run of spaces', `## Pointers\n- \`a.md\`${spaces}x${spaces}`],
+    ['a very long line of marks', `${'#'.repeat(20_000)}\n${'*'.repeat(20_000)}\n${'- '.repeat(10_000)}`],
+  ])('reads %s at once', (_what, text) => {
+    expect(withinTime(() => describeReply(text))).toBeLessThan(500);
+    expect(withinTime(() => describeBrief(text))).toBeLessThan(500);
+  });
+
+  it('still reads the parts around an over-long line', () => {
+    const reply = `## Status\ndone\n${'x'.repeat(5000)}\n## Pointers\n- \`a.md\` — the change`;
+
+    expect(describeReply(reply)).toMatchObject({ status: 'done', pointers: 1 });
+  });
+
+  it('does not take an issue number at the start of a line for a heading', () => {
+    expect(describeBrief('## Task\n#88 is the issue\n## Pointers\n- #88 — the criteria')).toMatchObject({ pointers: 1 });
   });
 });

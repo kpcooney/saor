@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runAuditHook } from '../../src/host/audit-hook-runner.js';
-import { readAuditTrail, summarizeAudit } from '../../src/host/audit-report.js';
+import { formatSummary, readAuditTrail, summarizeAudit } from '../../src/host/audit-report.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
 import { closeStaging, listStaging, openStaging } from '../../src/host/staging.js';
@@ -187,6 +187,36 @@ describe('#88 handoff format and staging directory', () => {
       repliesWithStatus: 1,
       replyPointers: 1,
     });
+  });
+
+  it('measures a brief and a reply whole, before either is cut short for the trail', async () => {
+    const longBrief = `${BRIEF}\n\n${'The design says a great deal. '.repeat(40)}`;
+    const longReply = `${REPLY}\n\n${'I did a great many things. '.repeat(40)}`;
+    expect(longBrief.length).toBeGreaterThan(1000);
+
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: longBrief }, { content: [{ type: 'text', text: longReply }] });
+    await call('coordinator', 'Agent', { subagent_type: 'tester', prompt: BRIEF }, REPLY);
+
+    const [invoked, completed] = project.readAudit().filter((event) => event.action === 'Agent');
+    expect((invoked?.details['brief'] as { length: number }).length).toBe(longBrief.length);
+    expect((completed?.details['reply'] as { length: number }).length).toBe(longReply.length);
+    // The trail itself holds the cut text; the measure is what tells a long brief from a short one.
+    expect(String((invoked?.details['parameters'] as { prompt: string }).prompt).length).toBeLessThan(longBrief.length);
+
+    const summary = summarizeAudit(readAuditTrail(project.root));
+    expect(summary.handoffs).toMatchObject({
+      briefCharacters: longBrief.length + BRIEF.length,
+      replyCharacters: longReply.length + REPLY.length,
+    });
+    const text = formatSummary(summary);
+    expect(text).toContain(`handoffs: 2 briefs (2 with every part; 4 pointers, 4 with a reason; ${longBrief.length + BRIEF.length} characters)`);
+    expect(text).toContain(`2 replies (2 with a status; 2 pointers; ${longReply.length + REPLY.length} characters)`);
+  });
+
+  it('leaves the handoffs lines out of a report with no hand-off in it', async () => {
+    await read('coder', 'src/app.ts');
+
+    expect(formatSummary(summarizeAudit(readAuditTrail(project.root)))).not.toContain('handoffs:');
   });
 
   it('builds nothing database-backed: staging is files and directories only', () => {

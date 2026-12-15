@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { REPLY_STATUSES } from '../../src/host/handoff.js';
 import { parseIdentityRegistry } from '../../src/host/identity-registry.js';
 import {
   buildHostRegistry,
@@ -141,6 +142,30 @@ describe('agent definition templates', () => {
 
     expect(definition).toContain('A status and pointers, not a prose account');
     expect(definition).toContain('Do not attempt it another way');
+  });
+
+  it.each(['architect', 'coder', 'tester'])('gives %s the reply format of the handoff standard, and no other', (name) => {
+    const definition = template(name);
+    const returns = definition.slice(definition.indexOf('## What you return'), definition.indexOf('## If a tool call is refused'));
+
+    for (const heading of ['`## Status`', '`## Pointers`', '`## Open`']) {
+      expect(returns).toContain(heading);
+    }
+    // The labels the definitions used before the standard existed.
+    expect(returns).not.toMatch(/\*\*(Status|Wrote|Changed|Decisions|Objection|Failures|Not done|Not covered|Open questions)\*\*/);
+  });
+
+  it.each([
+    ['architect', ['done', 'blocked']],
+    ['coder', ['done', 'objection', 'blocked']],
+    ['tester', ['passing', 'failing', 'blocked']],
+  ] as const)('offers %s only statuses the handoff reader knows', (name, statuses) => {
+    const line = template(name).split('\n').find((each) => each.startsWith('- `## Status`')) ?? '';
+
+    expect([...line.matchAll(/`([a-z]+)`/g)].map((match) => match[1])).toEqual([...statuses]);
+    for (const status of statuses) {
+      expect(REPLY_STATUSES).toContain(status);
+    }
   });
 
   it('has the coder check the design first and return an objection instead of working around it', () => {

@@ -54,37 +54,76 @@ export function describeBrief(brief: string): BriefDescription {
 /** Describe a reply against the format. */
 export function describeReply(reply: string): ReplyDescription {
   const sections = sectionsOf(reply);
-  const statusText = (sections.get('status') ?? '').toLowerCase();
-  const status = REPLY_STATUSES.find((known) => new RegExp(`\\b${known}\\b`).test(statusText));
   return {
     length: reply.length,
-    status,
+    status: statusOf(sections.get('status') ?? ''),
     // A reply that skipped the heading may still list what it wrote.
     pointers: pointersIn(sections.get('pointers') ?? reply).length,
   };
 }
 
 /**
+ * The status a reply gives: the first word under its Status heading, when that
+ * word is one the format names. The format asks for one word, so anything
+ * after it is explanation: "blocked — the design is not done" is `blocked`,
+ * and "not done" is no status at all.
+ */
+function statusOf(statusText: string): string | undefined {
+  const firstWord = /[a-z]+/i.exec(statusText)?.[0]?.toLowerCase();
+  return REPLY_STATUSES.find((known) => known === firstWord);
+}
+
+/** Lines longer than this are not read for a heading or a pointer: neither is ever that long. */
+const MAX_LINE_LENGTH = 500;
+
+/**
  * The text under each heading, keyed by the heading in lower case. A heading
- * is a line that is only a markdown heading or a bold label, optionally ending
- * in a colon: `## Task`, `**Task**`, `**Task:**`. A bold label followed by
- * text on the same line (`**Status**: done`) counts, with that text as the
- * start of its section.
+ * is a markdown heading (`## Task`) or a line that opens with a bold label
+ * (`**Task**`, `**Task:**`, `- **Status**: done`), with whatever follows the
+ * label on that line as the start of its section.
+ *
+ * Read with plain string operations, not one pattern per line: the text comes
+ * from a model, and a pattern that backtracks on a long run of spaces would
+ * hold the audit hook past its timeout.
  */
 function sectionsOf(text: string): Map<string, string> {
   const sections = new Map<string, string>();
   let current: string | undefined;
   for (const line of text.split('\n')) {
-    const heading =
-      /^\s*#{1,6}\s+(.+?)\s*:?\s*$/.exec(line) ?? /^\s*(?:[-*]\s+)?\*\*(.+?):?\*\*\s*:?\s*(.*)$/.exec(line);
-    if (heading?.[1] !== undefined) {
-      current = heading[1].trim().toLowerCase();
-      sections.set(current, heading[2] ?? '');
+    const heading = line.length <= MAX_LINE_LENGTH ? headingOf(line.trim()) : undefined;
+    if (heading !== undefined) {
+      current = heading.name;
+      sections.set(current, heading.rest);
     } else if (current !== undefined) {
       sections.set(current, `${sections.get(current) ?? ''}\n${line}`);
     }
   }
   return sections;
+}
+
+/** The heading a trimmed line is, with the text after it on the same line, or `undefined`. */
+function headingOf(line: string): { name: string; rest: string } | undefined {
+  if (line.startsWith('#')) {
+    const title = line.replace(/^#+/, '');
+    // A markdown heading needs a space after its marks; `#88` is an issue, not a heading.
+    return title.startsWith(' ') ? named(title, '') : undefined;
+  }
+  const afterBullet = line.startsWith('- ') || line.startsWith('* ') ? line.slice(2).trimStart() : line;
+  if (!afterBullet.startsWith('**')) {
+    return undefined;
+  }
+  const close = afterBullet.indexOf('**', 2);
+  if (close < 0) {
+    return undefined;
+  }
+  const rest = afterBullet.slice(close + 2).trimStart();
+  return named(afterBullet.slice(2, close), rest.startsWith(':') ? rest.slice(1).trimStart() : rest);
+}
+
+function named(title: string, rest: string): { name: string; rest: string } | undefined {
+  const trimmed = title.trim();
+  const name = (trimmed.endsWith(':') ? trimmed.slice(0, -1) : trimmed).trim().toLowerCase();
+  return name.length > 0 ? { name, rest } : undefined;
 }
 
 /**
@@ -95,7 +134,9 @@ function sectionsOf(text: string): Map<string, string> {
 function pointersIn(text: string): { hasReason: boolean }[] {
   return text
     .split('\n')
-    .map((line) => /^\s*[-*]\s+(?:`[^`]+`|#\d+)(.*)$/.exec(line))
+    .map((line) => line.trim())
+    .filter((line) => line.length <= MAX_LINE_LENGTH)
+    .map((line) => /^[-*] +(?:`[^`]+`|#\d+)(.*)$/.exec(line))
     .filter((match): match is RegExpExecArray => match !== null)
-    .map((match) => ({ hasReason: /^\s*(?:—|–|-|:)\s*\S/.test(match[1] ?? '') }));
+    .map((match) => ({ hasReason: /^(?:—|–|-|:) *\S/.test((match[1] ?? '').trimStart()) }));
 }

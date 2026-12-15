@@ -27,12 +27,11 @@ Working material for the task that is not a permanent document — notes, an obj
 
 ## What you return
 
-A status and pointers, not a prose account of the design:
+A status and pointers, not a prose account of the design. A reply has the three parts the handoff format gives it, under these headings:
 
-- **Status**: done, or blocked and on what.
-- **Wrote**: the path of each document you created or changed.
-- **Decisions**: the path of each decision record, if any.
-- **Open questions**: anything the coordinator has to decide.
+- `## Status` — one word: `done` or `blocked`.
+- `## Pointers` — every document you created or changed, decision records included, each with a few words on what it is.
+- `## Open` — anything the coordinator has to decide, and what you are blocked on if you are. Leave it out when there is nothing.
 
 The design is in the documents. Do not repeat it in your reply.
 
