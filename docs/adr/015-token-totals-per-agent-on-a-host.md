@@ -30,18 +30,20 @@ The rules that contain it:
 
 1. **No guessing.** When a transcript cannot be read, the audit event says so and carries no number. A report shows "not recorded", never zero.
 2. **A sub-agent's totals are read twice**: when it stops, and again each time the main session stops, by which time its transcript is complete. A reader takes the last figure for a run.
-3. **A live check compares** the totals in the audit trail with the transcripts after a session and fails if they differ. It is run against each new host version before that version's figures are trusted.
+3. **A live check compares** the totals in the audit trail with the transcripts after a session and fails if they differ. It is to be run against each new host version before that version's figures are trusted. Nothing yet records which host version produced an event or which versions have been checked; the PR that runs the check says so by hand.
 4. **The reader is one module** (`agents/src/host/token-usage.ts`) with the layout stated at its head, so a change of source touches one file.
 
 ## Consequences
 
 **Positive:**
-- The audit trail holds token totals per agent, per run and per task, and a report can be built from the trail alone.
+- The audit trail holds token totals per agent and per run, and a report can be built from the trail alone. They are per task only while one session works on one task's branch: totals are cumulative for a session and carry the issue of the branch checked out when they were last written.
 - No collector, no network, no extra process: consistent with local-first.
 
 **Negative / trade-offs:**
 - A host update can silently move the files. The effect is "not recorded", which is visible, but the figure is lost for runs made before anyone notices.
-- A session killed before it stops leaves each sub-agent with the short figure and the main session with none.
+- Not every loss is visible. If the hook is cut off by the host's timeout while re-reading transcripts, nothing is written, and a sub-agent keeps the short figure from its own stop with nothing to mark it as short.
+- A session that moves between two issues' branches, or is forked or resumed, can have its totals attributed to the wrong task or counted twice.
+- A session killed mid-turn leaves each sub-agent with the short figure, and the main session with its totals as of the last turn that ended, or none if no turn had.
 - The totals are what the host wrote down. They are not checked against a bill.
 
 **Neutral / notable:**
