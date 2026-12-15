@@ -16,6 +16,7 @@ This package contains:
 - **`src/git/`** — Reads a repository's checked-out branch and branch list from its files, for branch-scope enforcement: the scope hook blocks writes on an out-of-scope branch, and the sandbox lets Bash commit to the scoped branch without being able to switch or alter another; see [ADR-011](../docs/adr/011-branch-scope-enforcement.md)
 - **`src/bridge/`** — The storage bridge: a client that exchanges line-delimited JSON with the Rust backend over this process's stdio, and the adapters that implement the memory, audit, reference, and transcript ports on top of it. This is how a launched agent reaches the Rust-owned stores; see [ADR-009](../docs/adr/009-agent-storage-bridge-transport.md)
 - **`src/transcript/`** — Turns the SDK's message stream into session-transcript entries: the task, what the agent said each turn (with the ids of the tool calls it made), and the outcome. The sidecar sends them to the Rust transcript store so the UI can show a run; see [ADR-013](../docs/adr/013-session-transcript-store.md)
+- **`src/host/`** — The scope check for a host harness ([ADR-014](../docs/adr/014-host-harness-strategy.md)): a standalone program a host runs from its tool hooks (`node dist/host/scope-check.js pre-tool | post-shell`). It looks the calling agent up by name in the identity registry at `.sdlc/identities.json`, denies a call outside that agent's scope using the same rules as `src/hooks/scope-enforcement.ts`, records the denial in `.sdlc/audit/`, and after a shell command detects and reports changes outside the agent's file scope. It never answers "allow", and it fails closed
 - **`src/sidecar.ts`** / **`src/sidecar-runner.ts`** — The process entrypoint Rust launches (`node dist/sidecar.js …`) and the run logic behind it: build the Code Agent over the bridge, run it on the launch task, record its transcript, report the outcome
 
 ## Build & Test
@@ -42,6 +43,16 @@ npm run build && node dist/verify-bash-sandbox.js
 ```
 
 Run it from an ordinary terminal — the Claude CLI refuses to start inside another Claude Code session. Re-run it after upgrading the SDK.
+
+### Live host check
+
+The suite verifies the answer the scope-check program gives for a tool call it is handed, not that a host hands it every call and honors a deny. To check that, run real host sessions against a throwaway project (a few short sessions on the small model):
+
+```bash
+npm run build && node dist/verify-host-scope.js
+```
+
+Run it from an ordinary terminal, for the same reason as the sandbox check. The sessions are started in the host's `bypassPermissions` mode on purpose: the check is whether the hook's deny holds when nothing else stands in the way. They act only inside the throwaway project. `--setup-only` creates that project and stops without starting a session.
 
 ## Dependencies
 
