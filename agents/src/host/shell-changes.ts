@@ -20,7 +20,8 @@
  *     recorded with a hash of its content.
  *   - The commit HEAD points at is recorded too. A command that edits a file
  *     and commits it leaves the file clean, so the paths that differ between
- *     the two commits are compared as well.
+ *     the two commits are compared as well. A committed rename counts as two
+ *     paths, the one that went and the one that came.
  *
  * A path counts as changed when its content differs between the snapshots. A
  * file that was already modified before the command and is committed unchanged
@@ -44,6 +45,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { fileIsInScope } from '../hooks/scope-enforcement.js';
+
+/** A full commit id: 40 hex characters, or 64 in a SHA-256 repository. */
+export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Recorded in place of a hash for a path that does not exist as a file. */
 const ABSENT = 'absent';
@@ -188,10 +192,19 @@ export function gitWorkingTree(projectRoot: string): WorkingTree {
     },
 
     pathsChangedBetween(from: string | undefined, to: string): readonly string[] {
+      // Both ids become git arguments. One that is not a commit id could be
+      // read by git as an option, so it is refused here, whatever its source.
+      for (const id of [from, to]) {
+        if (id !== undefined && !COMMIT_ID_PATTERN.test(id)) {
+          throw new Error('a snapshot names something that is not a commit id');
+        }
+      }
+      // `--no-renames`: git otherwise reports a renamed file under its new
+      // path only, which would hide that the old path is gone.
       const listing =
         from === undefined
           ? git('ls-tree', '-r', '--name-only', '-z', to)
-          : git('diff', '--name-only', '-z', from, to);
+          : git('diff', '--name-only', '--no-renames', '-z', from, to, '--');
       return listing.split('\0').filter((path) => path.length > 0);
     },
   };

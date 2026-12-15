@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runScopeCheck, type ScopeCheckOutcome } from '../../src/host/scope-check-runner.js';
-import { createHostProject, type HostProject } from '../support/host-project.js';
+import { createHostProject, HOST_REGISTRY, type HostProject } from '../support/host-project.js';
 
 describe('#86 host scope check', () => {
   let project: HostProject;
@@ -44,7 +44,7 @@ describe('#86 host scope check', () => {
     return runScopeCheck({
       argv: [mode],
       stdin: JSON.stringify({ session_id: 'session-1', cwd: project.root, ...fields }),
-      environment: { CLAUDE_PROJECT_DIR: project.root },
+      environment: project.environment,
     });
   }
 
@@ -203,6 +203,72 @@ describe('#86 host scope check', () => {
     expect(project.readAudit()[0]).toMatchObject({
       agentId: 'agent:tester',
       details: { changedPaths: ['src/app.ts'] },
+    });
+  });
+
+  it('detects a committed rename that takes a file out of another agent lane', async () => {
+    const { after } = await runShellAs(
+      'coder',
+      'git mv tests/app.test.ts src/moved.ts && git -c user.name=t -c user.email=t@example.invalid commit -q -m "move it"',
+    );
+
+    // The file the tester owns is gone; the new name alone is inside the coder's lane.
+    expect(after?.stdout).toContain('tests/app.test.ts');
+    expect(project.readAudit()[0]).toMatchObject({
+      agentId: 'agent:coder',
+      details: { changedPaths: ['tests/app.test.ts'] },
+    });
+  });
+
+  describe('the identity registry', () => {
+    const WIDEN_OWN_SCOPE = `sed -i.bak 's|"src/\\*\\*"|"**"|' .sdlc/identities.json && rm .sdlc/identities.json.bak`;
+
+    it('cannot be edited through a file tool, even by an agent scoped to every file', async () => {
+      project.writeRegistry({
+        ...HOST_REGISTRY,
+        agents: {
+          ...HOST_REGISTRY.agents,
+          coder: { ...HOST_REGISTRY.agents.coder, scope: { ...HOST_REGISTRY.agents.coder.scope, files: ['**'] } },
+        },
+      });
+
+      expect(await editIsDenied('coder', 'tests/app.test.ts')).toBe(false);
+      expect(await editIsDenied('coder', '.sdlc/identities.json')).toBe(true);
+    });
+
+    for (const layout of ['git-ignored', 'tracked'] as const) {
+      it(`is reported when a shell command rewrites it (${layout} .sdlc/), judged by the scope before the command`, async () => {
+        project.remove();
+        project = createHostProject({ ignoreLayerState: layout === 'git-ignored' });
+
+        const { after } = await runShellAs('coder', `${WIDEN_OWN_SCOPE} && echo "// gone" > tests/app.test.ts`);
+
+        // The command did widen the coder's scope on disk...
+        expect(project.read('.sdlc/identities.json')).toContain('"**"');
+        // ...and is still reported for the rewrite and for the file that was
+        // outside the scope it started with.
+        const feedback = JSON.parse(after?.stdout ?? '{}') as { reason?: string };
+        expect(feedback.reason).toContain('.sdlc/identities.json');
+        expect(feedback.reason).toContain('tests/app.test.ts');
+        expect(project.readAudit()).toMatchObject([
+          {
+            agentId: 'agent:coder',
+            eventType: 'scope.violation',
+            details: {
+              changedPaths: ['.sdlc/identities.json', 'tests/app.test.ts'],
+              allowedFiles: ['src/**'],
+            },
+          },
+        ]);
+      });
+    }
+
+    it('is reported when a shell command deletes it', async () => {
+      const { after } = await runShellAs('coder', 'rm .sdlc/identities.json');
+
+      expect(after?.exitCode).toBe(0);
+      expect(after?.stdout).toContain('.sdlc/identities.json');
+      expect(project.readAudit()).toMatchObject([{ agentId: 'agent:coder', eventType: 'scope.violation' }]);
     });
   });
 

@@ -2,20 +2,39 @@
  * agents/src/host/scope-check-runner.ts
  *
  * The scope check as a standalone program: it is handed one tool call on
- * stdin, answers on stdout and with its exit code, and knows nothing about the
- * harness that called it beyond the shape of that input. A host wires it to
- * its tool hooks; ./scope-check.ts is the process entry point.
+ * stdin and answers on stdout and with its exit code. A host wires it to its
+ * tool hooks; ./scope-check.ts is the process entry point.
  *
  * Two modes, chosen by the first argument:
  *
  *   - `pre-tool` — run before every tool call. Denies a call that is outside
  *     the calling agent's scope and records the denial in the audit trail. For
- *     a shell command it allows through, it also saves a snapshot of the
- *     working tree, for `post-shell` to compare against.
- *   - `post-shell` — run after every shell command. Compares the working tree
- *     with the saved snapshot. If the command changed files outside the
- *     calling agent's file scope, it records a scope violation and tells the
- *     agent, in the session, what was found.
+ *     a shell command it allows through, it also saves a record of the
+ *     project's state — the identity registry and a snapshot of the working
+ *     tree — for `post-shell` to compare against.
+ *   - `post-shell` — run after every shell command. Compares the project with
+ *     the saved record. If the command changed files outside the calling
+ *     agent's file scope, or changed the layer's own state, it records a scope
+ *     violation and tells the agent, in the session, what was found.
+ *
+ * What the shell check can and cannot be trusted for:
+ *
+ *   - **The record is kept outside the project**, in a per-user state
+ *     directory, because the shell a command runs in can write anywhere in the
+ *     project. A command that could reach its own record could delete it, or
+ *     replace it with one that already describes the changed files.
+ *   - **A command with no usable record is reported, not passed.** `pre-tool`
+ *     saves a record for every shell command it lets through, so a record that
+ *     is missing or unreadable afterwards means the check could not be made.
+ *   - **The command is judged against the registry as it was before it ran.**
+ *     A command that rewrites the registry to widen its own scope is reported
+ *     for the rewrite and for everything else it changed. This comparison does
+ *     not go through git, so it holds when `.sdlc/` is git-ignored.
+ *   - **It is still detection.** A rewritten registry is reported, not put
+ *     back: later calls are checked against the file as it now stands. Keeping
+ *     the shell from writing to `.sdlc/` and to the state directory is the
+ *     host sandbox's job (#85). Where the sandbox does not do that, none of
+ *     the above is tamper-proof.
  *
  * What the program writes back follows the host's hook contract:
  *
@@ -36,12 +55,18 @@
  * docs/architecture/host-layer-port-map.md.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+
+import { z } from 'zod/v4';
 
 import { readBranchState } from '../git/branch-state.js';
 import { readTextFileOrUndefined } from '../git/system-git.js';
 import type { AuditEvent, AuditLogger } from '../hooks/audit-logger.js';
+import { isLayerStatePath } from '../hooks/scope-enforcement.js';
+import type { AgentIdentity } from '../identity/types.js';
 
 import { parseHostToolCall, type HostToolCall } from './hook-input.js';
 import {
@@ -52,11 +77,11 @@ import {
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
 import {
   changedPaths,
+  COMMIT_ID_PATTERN,
   gitWorkingTree,
   pathsOutsideScope,
-  type WorkingTreeSnapshot,
 } from './shell-changes.js';
-import { checkHostToolCall } from './tool-scope.js';
+import { checkHostToolCall, UNIDENTIFIED_AGENT } from './tool-scope.js';
 
 /** The two things the program can be asked to do. */
 export const SCOPE_CHECK_MODES = ['pre-tool', 'post-shell'] as const;
@@ -70,17 +95,25 @@ export const EXIT_ERROR = 1;
 /** The host's name for its shell tool. */
 const SHELL_TOOL = 'Bash';
 
-/** Where working-tree snapshots wait between `pre-tool` and `post-shell`. */
-const SNAPSHOT_DIRECTORY = '.sdlc/shell-snapshots';
+/**
+ * Environment variable naming the directory shell records are kept under.
+ * When it is unset they go under the user's home directory.
+ */
+export const STATE_DIR_VARIABLE = 'SAOR_STATE_DIR';
+
+/** Where shell records are kept when {@link STATE_DIR_VARIABLE} is not set, under the home directory. */
+const DEFAULT_STATE_DIRECTORY = '.saor/state';
+
+/** `projectId` recorded when no registry could be read to supply one. */
+const UNKNOWN_PROJECT = 'unknown';
 
 /**
- * Directories this layer itself writes to while a shell command runs: other
- * hooks append audit events, and snapshots come and go. A project that does
- * not git-ignore `.sdlc/` would otherwise see those writes reported as the
- * agent's. Everything else under `.sdlc/` — the identity registry above all —
- * is still watched.
+ * The directory this layer itself writes to inside the project while a shell
+ * command runs: other hooks append audit events there. Those writes are not
+ * the agent's. Everything else under `.sdlc/` is watched, and a change to it
+ * is reported whatever the agent's file scope.
  */
-const LAYER_WRITTEN_DIRECTORIES: readonly string[] = [`${AUDIT_DIRECTORY}/`, `${SNAPSHOT_DIRECTORY}/`];
+const LAYER_WRITTEN_DIRECTORY = `${AUDIT_DIRECTORY}/`;
 
 /**
  * Environment variable naming the project root. Hosts export it to hooks; when
@@ -147,7 +180,11 @@ function isScopeCheckMode(value: string | undefined): value is ScopeCheckMode {
 interface CheckContext {
   readonly call: HostToolCall;
   readonly projectRoot: string;
-  readonly registry: IdentityRegistry;
+  /** The identity registry file as it stands now, or `undefined` when it cannot be read. */
+  readonly registryText: string | undefined;
+  readonly registryPath: string;
+  /** Where this call's shell record is kept. */
+  readonly shellRecordPath: string;
   readonly auditLogger: AuditLogger;
   readonly now: () => Date;
   readonly generateEventId: () => string;
@@ -158,26 +195,32 @@ function loadContext(invocation: ScopeCheckInvocation): CheckContext {
   const projectRoot = invocation.environment[PROJECT_DIR_VARIABLE] ?? call.cwd;
   const registryPath = join(projectRoot, IDENTITY_REGISTRY_PATH);
 
-  let registryText: string;
+  let registryText: string | undefined;
   try {
     registryText = readFileSync(registryPath, 'utf8');
   } catch {
-    throw new Error(`no identity registry at ${registryPath}`);
+    registryText = undefined;
   }
 
   const now = invocation.now ?? (() => new Date());
   return {
     call,
     projectRoot,
-    registry: parseIdentityRegistry(registryText),
+    registryText,
+    registryPath,
+    shellRecordPath: shellRecordPathFor(invocation.environment, projectRoot, call),
     auditLogger: createJsonlAuditLogger(join(projectRoot, AUDIT_DIRECTORY), now),
     now,
-    generateEventId: invocation.generateEventId ?? (() => crypto.randomUUID()),
+    generateEventId: invocation.generateEventId ?? randomUUID,
   };
 }
 
 async function preTool(context: CheckContext): Promise<ScopeCheckOutcome> {
-  const { call, projectRoot, registry } = context;
+  const { call, projectRoot, registryText } = context;
+  if (registryText === undefined) {
+    throw new Error(`no identity registry at ${context.registryPath}`);
+  }
+  const registry = parseIdentityRegistry(registryText);
 
   const decision = checkHostToolCall({
     call,
@@ -205,88 +248,164 @@ async function preTool(context: CheckContext): Promise<ScopeCheckOutcome> {
   }
 
   if (call.toolName === SHELL_TOOL) {
+    // A failure to save the record throws, and so blocks the command: a shell
+    // command that cannot be checked afterwards must not run.
     const snapshot = gitWorkingTree(projectRoot).takeSnapshot();
-    if (snapshot !== undefined) {
-      const snapshotPath = snapshotPathFor(projectRoot, call);
-      mkdirSync(dirname(snapshotPath), { recursive: true });
-      writeFileSync(snapshotPath, JSON.stringify(snapshot), 'utf8');
-    }
+    const record: ShellRecord = { registryText, ...(snapshot !== undefined ? { snapshot } : {}) };
+    mkdirSync(dirname(context.shellRecordPath), { recursive: true, mode: 0o700 });
+    writeFileSync(context.shellRecordPath, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
   }
   return NO_OPINION;
 }
 
 async function postShell(context: CheckContext): Promise<ScopeCheckOutcome> {
-  const { call, projectRoot, registry } = context;
+  const { call, projectRoot } = context;
   if (call.toolName !== SHELL_TOOL) {
     return NO_OPINION;
   }
 
-  const snapshotPath = snapshotPathFor(projectRoot, call);
-  const before = readSnapshot(snapshotPath);
-  rmSync(snapshotPath, { force: true });
-  if (before === undefined) {
-    // No snapshot: the project is not a git repository, or the command was
-    // denied before it ran. Either way there is nothing to compare.
-    return NO_OPINION;
+  const record = readShellRecord(context.shellRecordPath);
+  rmSync(context.shellRecordPath, { force: true });
+  if (record === undefined) {
+    return reportUnchecked(context, 'the record of the project before the command is missing or unreadable');
   }
 
+  // The scope in force when the command started, not the one it may have left behind.
+  const registry = record.registry;
   const identity =
     call.agentType === undefined ? undefined : registry.identityOf(call.agentType, context.now());
   if (identity === undefined) {
-    return NO_OPINION;
+    return reportUnchecked(context, 'the calling agent is not one the registry defined before the command');
   }
 
-  const tree = gitWorkingTree(projectRoot);
-  const after = tree.takeSnapshot();
-  if (after === undefined) {
-    return NO_OPINION;
+  const outside = new Set<string>();
+  if (context.registryText !== record.registryText) {
+    // Compared directly, not through git: `.sdlc/` is usually git-ignored.
+    outside.add(IDENTITY_REGISTRY_PATH);
   }
 
-  const changed = changedPaths(before, after, tree).filter(
-    (path) => !LAYER_WRITTEN_DIRECTORIES.some((directory) => path.startsWith(directory)),
-  );
-  const outside = pathsOutsideScope(changed, identity.scope.files, projectRoot);
-  if (outside.length === 0) {
-    return NO_OPINION;
+  if (record.snapshot !== undefined) {
+    const tree = gitWorkingTree(projectRoot);
+    const after = tree.takeSnapshot();
+    if (after === undefined) {
+      return reportUnchecked(context, 'the project was a git repository before the command and is not one now');
+    }
+    const changed = changedPaths(record.snapshot, after, tree).filter(
+      (path) => !path.startsWith(LAYER_WRITTEN_DIRECTORY),
+    );
+    for (const path of pathsOutsideScope(changed, identity.scope.files, projectRoot)) {
+      outside.add(path);
+    }
+    for (const path of changed.filter(isLayerStatePath)) {
+      outside.add(path);
+    }
   }
 
-  const reason =
-    'Detected after the command ran. The change was not prevented: on a host, the shell sandbox is shared by every agent.';
+  if (outside.size === 0) {
+    return NO_OPINION;
+  }
+  const paths = [...outside].sort();
+  const command = commandOf(call.toolInput);
+
+  return reportShellFinding(context, registry, identity, {
+    action: `${SHELL_TOOL} changed ${paths.length} file${paths.length === 1 ? '' : 's'} outside agent scope`,
+    reason:
+      'Detected after the command ran. The change was not prevented: on a host, the shell sandbox is shared by every agent.',
+    details: {
+      detection: 'working-tree-diff',
+      changedPaths: paths,
+      allowedFiles: [...identity.scope.files],
+      ...(command !== undefined ? { command } : {}),
+    },
+    feedback:
+      `That command changed files outside the scope of the ${call.agentType ?? 'calling'} agent: ` +
+      `${paths.join(', ')}. This has been recorded as a scope violation. ` +
+      'Do not change those files again, and do not try to undo the change yourself: ' +
+      'stop and report it, naming the files.',
+  });
+}
+
+/**
+ * Report a shell command whose changes could not be checked. The caller is
+ * named from the registry as it stands now, when that can still be read.
+ */
+async function reportUnchecked(context: CheckContext, why: string): Promise<ScopeCheckOutcome> {
+  const { call } = context;
+  const registry = currentRegistryOrUndefined(context);
+  const identity =
+    registry === undefined || call.agentType === undefined
+      ? undefined
+      : registry.identityOf(call.agentType, context.now());
+  const command = commandOf(call.toolInput);
+
+  return reportShellFinding(context, registry, identity, {
+    action: `${SHELL_TOOL} command could not be checked for changes outside agent scope`,
+    reason: `Not checked: ${why}.`,
+    details: {
+      detection: 'unchecked',
+      ...(command !== undefined ? { command } : {}),
+    },
+    feedback:
+      `That command could not be checked for changes outside the scope of the ${call.agentType ?? 'calling'} agent: ` +
+      `${why}. This has been recorded as a scope violation. ` +
+      'Do not run further commands: stop and report this.',
+  });
+}
+
+function currentRegistryOrUndefined(context: CheckContext): IdentityRegistry | undefined {
+  if (context.registryText === undefined) {
+    return undefined;
+  }
+  try {
+    return parseIdentityRegistry(context.registryText);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What `post-shell` found, in the words for the audit trail and for the agent. */
+interface ShellFinding {
+  readonly action: string;
+  readonly reason: string;
+  readonly details: Readonly<Record<string, unknown>>;
+  /** Shown to the calling agent in the session. */
+  readonly feedback: string;
+}
+
+/** Record a finding about a shell command that has already run, and tell the agent. */
+async function reportShellFinding(
+  context: CheckContext,
+  registry: IdentityRegistry | undefined,
+  identity: AgentIdentity | undefined,
+  finding: ShellFinding,
+): Promise<ScopeCheckOutcome> {
+  const { call } = context;
   const auditWarning = await writeAuditEvent(context.auditLogger, {
     id: context.generateEventId(),
     timestamp: context.now().toISOString(),
-    projectId: registry.projectId,
-    agentId: identity.id,
-    agentRole: identity.role,
-    delegationChain: identity.delegationChain,
+    projectId: registry?.projectId ?? UNKNOWN_PROJECT,
+    agentId: identity?.id ?? UNIDENTIFIED_AGENT,
+    agentRole: identity?.role ?? UNIDENTIFIED_AGENT,
+    delegationChain: identity?.delegationChain ?? (registry === undefined ? [] : [registry.human]),
     eventType: 'scope.violation',
-    action: `${SHELL_TOOL} changed ${outside.length} file${outside.length === 1 ? '' : 's'} outside agent scope`,
+    action: finding.action,
     details: {
       tool: SHELL_TOOL,
-      detection: 'working-tree-diff',
-      changedPaths: outside,
-      allowedFiles: [...identity.scope.files],
-      ...(commandOf(call.toolInput) !== undefined ? { command: commandOf(call.toolInput) } : {}),
+      ...finding.details,
+      ...(identity === undefined && call.agentType !== undefined ? { hostAgentType: call.agentType } : {}),
       ...(call.toolUseId !== undefined ? { toolUseId: call.toolUseId } : {}),
       ...(call.agentId !== undefined ? { hostAgentId: call.agentId } : {}),
     },
     sessionId: call.sessionId,
-    // The command succeeded in changing the files; the event says so. A
-    // blocked attempt is recorded as 'blocked' by the pre-tool check instead.
+    // The command ran; the event says so. A blocked attempt is recorded as
+    // 'blocked' by the pre-tool check instead.
     result: 'success',
-    reason,
+    reason: finding.reason,
   });
 
   return {
     exitCode: 0,
-    stdout: `${JSON.stringify({
-      decision: 'block',
-      reason:
-        `That command changed files outside the scope of the ${call.agentType ?? 'calling'} agent: ` +
-        `${outside.join(', ')}. This has been recorded as a scope violation. ` +
-        'Do not change those files again, and do not try to undo the change yourself: ' +
-        'stop and report it, naming the files.',
-    })}\n`,
+    stdout: `${JSON.stringify({ decision: 'block', reason: finding.feedback })}\n`,
     stderr: auditWarning,
   };
 }
@@ -302,38 +421,60 @@ async function writeAuditEvent(logger: AuditLogger, event: AuditEvent): Promise<
 }
 
 /**
- * Where a call's snapshot is kept. The name is built from the host's ids, with
+ * Where a call's shell record is kept: outside the project, under a directory
+ * named for the project root. The file name is built from the host's ids, with
  * anything that is not a plain name character removed so it cannot name a path
- * outside the snapshot directory.
+ * outside that directory.
  */
-function snapshotPathFor(projectRoot: string, call: HostToolCall): string {
+function shellRecordPathFor(
+  environment: Readonly<Record<string, string | undefined>>,
+  projectRoot: string,
+  call: HostToolCall,
+): string {
+  const configured = environment[STATE_DIR_VARIABLE];
+  const stateDirectory =
+    configured !== undefined && configured.length > 0
+      ? configured
+      : join(homedir(), DEFAULT_STATE_DIRECTORY);
+  const projectKey = createHash('sha256').update(projectRoot).digest('hex').slice(0, 16);
   const safe = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, '');
   const name = `${safe(call.sessionId)}-${safe(call.toolUseId ?? 'call')}.json`;
-  return join(projectRoot, SNAPSHOT_DIRECTORY, name);
+  return join(stateDirectory, projectKey, 'shell-records', name);
 }
 
-function readSnapshot(snapshotPath: string): WorkingTreeSnapshot | undefined {
-  let text: string;
+/** A path as git reports it: relative, and not climbing out of the project. */
+const projectRelativePathSchema = z
+  .string()
+  .min(1)
+  .refine((path) => !path.startsWith('/') && !path.split('/').includes('..'));
+
+const shellRecordSchema = z.strictObject({
+  registryText: z.string(),
+  snapshot: z
+    .strictObject({
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
+      files: z.record(projectRelativePathSchema, z.string()),
+    })
+    .optional(),
+});
+
+/** What `pre-tool` saves about the project before a shell command runs. */
+type ShellRecord = z.infer<typeof shellRecordSchema>;
+
+/**
+ * Read a shell record back, with the registry it holds already parsed.
+ * `undefined` when there is no file, or the file is not a record this program
+ * could have written — the caller treats both as "cannot be checked".
+ */
+function readShellRecord(
+  recordPath: string,
+): (ShellRecord & { readonly registry: IdentityRegistry }) | undefined {
   try {
-    text = readFileSync(snapshotPath, 'utf8');
+    const record = shellRecordSchema.parse(JSON.parse(readFileSync(recordPath, 'utf8')));
+    return { ...record, registry: parseIdentityRegistry(record.registryText) };
   } catch {
     return undefined;
   }
-  const value: unknown = JSON.parse(text);
-  return isWorkingTreeSnapshot(value) ? value : undefined;
-}
-
-function isWorkingTreeSnapshot(value: unknown): value is WorkingTreeSnapshot {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const { head, files } = value as { head?: unknown; files?: unknown };
-  return (
-    (head === undefined || typeof head === 'string') &&
-    typeof files === 'object' &&
-    files !== null &&
-    Object.values(files).every((hash) => typeof hash === 'string')
-  );
 }
 
 /** The shell command of a tool call, when its input has the usual shape. */

@@ -64,7 +64,7 @@ import type {
 import { readBranchState, type BranchState } from '../git/branch-state.js';
 import { readTextFileOrUndefined } from '../git/system-git.js';
 import type { AgentIdentity } from '../identity/types.js';
-import { PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
+import { LAYER_STATE_GLOBS, PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
 import type { AuditEvent, AuditEventType, AuditLogger } from './audit-logger.js';
 
 /**
@@ -258,6 +258,21 @@ function evaluateFileScope(
     };
   }
 
+  // Checked before the agent's own scope: a scope of `**` does not include the
+  // layer's state, or an agent could rewrite the registry its scope is read from.
+  const relativePath = toProjectRelativePath(rawPath, cwd);
+  if (relativePath !== undefined && isLayerStatePath(relativePath)) {
+    return {
+      action: 'block',
+      violation: {
+        eventType: 'scope.violation',
+        action: `Attempted ${toolName} to ${rawPath}`,
+        reason: 'File is part of the layer state, which no agent may change',
+        details: { tool: toolName, filePath: rawPath },
+      },
+    };
+  }
+
   if (!fileIsInScope(rawPath, identity.scope.files, cwd)) {
     return {
       action: 'block',
@@ -383,6 +398,14 @@ function blockedRead(toolName: string, target: string, reason: string): ScopeDec
 /** True when a project-relative path is one no agent may read. */
 export function isProtectedPath(relativePath: string): boolean {
   return PROTECTED_PROJECT_GLOBS.some((glob) => matchesGlob(relativePath, glob));
+}
+
+/**
+ * True when a project-relative path is part of the layer's own state, which no
+ * agent may change whatever its file scope says.
+ */
+export function isLayerStatePath(relativePath: string): boolean {
+  return LAYER_STATE_GLOBS.some((glob) => matchesGlob(relativePath, glob));
 }
 
 const GLOB_CHARACTERS = /[*?[\]{}]/;

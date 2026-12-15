@@ -33,6 +33,15 @@ export const PROTECTED_PROJECT_GLOBS: readonly string[] = [
 ];
 
 /**
+ * Project-relative globs for the layer's own state. No agent may change these
+ * through a file tool, whatever its file scope says: the identity registry
+ * under `.sdlc/` is what every scope check is decided against, so a scope of
+ * `**` must not reach it. A subset of {@link PROTECTED_PROJECT_GLOBS} — `.env`
+ * files stay writable by an agent whose scope includes them.
+ */
+export const LAYER_STATE_GLOBS: readonly string[] = ['.sdlc', '.sdlc/**'];
+
+/**
  * Home-relative paths holding credentials for other services. Reads outside
  * the project are already refused for `Read` / `Grep` / `Glob`; this list is
  * what closes the same door for Bash, whose reads the sandbox confines by deny

@@ -119,6 +119,19 @@ describe('shell change detection', () => {
     expect(changed).toEqual(['src/app.ts', 'src/main.ts']);
   });
 
+  it('reports both names of a renamed file when the rename is committed', () => {
+    const changed = changedBy(() => {
+      project.git('mv', 'src/app.ts', 'src/main.ts');
+      project.git('commit', '-q', '-m', 'rename');
+    });
+
+    expect(changed).toEqual(['src/app.ts', 'src/main.ts']);
+  });
+
+  it('refuses to compare against something that is not a commit id', () => {
+    expect(() => tree.pathsChangedBetween('--output=/tmp/x', snapshot().head ?? '')).toThrow(/not a commit id/);
+  });
+
   it('does not see a git-ignored file', () => {
     project.write('.gitignore', 'dist/\n');
     project.git('add', '.gitignore');

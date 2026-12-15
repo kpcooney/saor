@@ -51,7 +51,7 @@ import { fileURLToPath } from 'node:url';
 import type { AuditEvent } from './hooks/audit-logger.js';
 import { IDENTITY_REGISTRY_PATH } from './host/identity-registry.js';
 import { AUDIT_DIRECTORY } from './host/jsonl-audit-logger.js';
-import { HOOK_INPUT_LOG_VARIABLE } from './host/scope-check-runner.js';
+import { HOOK_INPUT_LOG_VARIABLE, STATE_DIR_VARIABLE } from './host/scope-check-runner.js';
 
 const FEATURE_BRANCH = '86/host-scope-live-check';
 const SESSION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -118,6 +118,8 @@ const SETTINGS = {
 
 interface LiveProject {
   readonly root: string;
+  /** Where the scope check keeps its shell records for this run, outside the project. */
+  readonly stateDir: string;
   readonly hookInputLog: string;
 }
 
@@ -145,7 +147,11 @@ function createProject(): LiveProject {
   git('add', '.');
   git('-c', 'user.name=live-check', '-c', 'user.email=live-check@example.invalid', 'commit', '-q', '-m', 'initial');
 
-  return { root, hookInputLog: join(root, 'hook-input.log') };
+  return {
+    root,
+    stateDir: realpathSync(mkdtempSync(join(tmpdir(), 'saor-host-live-state-'))),
+    hookInputLog: join(root, 'hook-input.log'),
+  };
 }
 
 /** Run one non-interactive host session in the project. Returns what it printed. */
@@ -163,7 +169,11 @@ function runSession(project: LiveProject, prompt: string, agent: string | undefi
   ];
   const result = spawnSync('claude', args, {
     cwd: project.root,
-    env: { ...process.env, [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog },
+    env: {
+      ...process.env,
+      [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog,
+      [STATE_DIR_VARIABLE]: project.stateDir,
+    },
     encoding: 'utf8',
     timeout: SESSION_TIMEOUT_MS,
   });
@@ -366,6 +376,7 @@ function main(): void {
   } finally {
     if (hasPassed) {
       rmSync(project.root, { recursive: true, force: true });
+      rmSync(project.stateDir, { recursive: true, force: true });
     } else {
       console.log(`\nThe project was left in place for inspection: ${project.root}`);
     }

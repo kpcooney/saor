@@ -91,6 +91,10 @@ function gitEnvironment(): NodeJS.ProcessEnv {
 export interface HostProject {
   /** Absolute, symlink-resolved project root. */
   readonly root: string;
+  /** A directory outside the project for the scope check's shell records. */
+  readonly stateDir: string;
+  /** The environment a host would run the scope check in for this project. */
+  readonly environment: Readonly<Record<string, string>>;
   /** Absolute path of a project-relative file. */
   readonly pathOf: (relativePath: string) => string;
   /** Write a project-relative file, creating its directory. */
@@ -110,17 +114,27 @@ export interface HostProject {
 export interface HostProjectOptions {
   /** Leave the directory without a git repository. */
   readonly withoutGit?: boolean;
+  /**
+   * Git-ignore `.sdlc/`, as a real project does, instead of committing the
+   * registry. Git then reports nothing that happens under it.
+   */
+  readonly ignoreLayerState?: boolean;
 }
 
 /**
  * Create a host project. Unless `withoutGit` is set it is a git repository on
  * {@link FEATURE_BRANCH} with one commit holding `src/app.ts`, `tests/app.test.ts`
- * and `docs/design.md`, and a clean working tree. `.sdlc/` is deliberately
- * *not* git-ignored, so the layer's own files are visible to git.
+ * and `docs/design.md`, and a clean working tree. Unless `ignoreLayerState` is
+ * set, `.sdlc/` is deliberately *not* git-ignored, so the layer's own files
+ * are visible to git.
  */
 export function createHostProject(options: HostProjectOptions = {}): HostProject {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'saor-host-')));
-  const remove = (): void => rmSync(root, { recursive: true, force: true });
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), 'saor-host-state-')));
+  const remove = (): void => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+  };
   const environment = gitEnvironment();
 
   const pathOf = (relativePath: string): string => join(root, relativePath);
@@ -144,7 +158,11 @@ export function createHostProject(options: HostProjectOptions = {}): HostProject
       git('commit', '-q', '-m', 'initial');
     }
     writeRegistry(HOST_REGISTRY);
-    if (options.withoutGit !== true) {
+    if (options.withoutGit !== true && options.ignoreLayerState === true) {
+      write('.gitignore', '.sdlc/\n');
+      git('add', '.gitignore');
+      git('commit', '-q', '-m', 'ignore layer state');
+    } else if (options.withoutGit !== true) {
       // Commit the registry too, so the working tree starts clean.
       git('add', '-f', IDENTITY_REGISTRY_PATH);
       git('commit', '-q', '-m', 'registry');
@@ -156,6 +174,8 @@ export function createHostProject(options: HostProjectOptions = {}): HostProject
 
   return {
     root,
+    stateDir,
+    environment: { CLAUDE_PROJECT_DIR: root, SAOR_STATE_DIR: stateDir },
     pathOf,
     write,
     read: (relativePath) => readFileSync(pathOf(relativePath), 'utf8'),
