@@ -1,5 +1,7 @@
 # agents/
 
+> **Status: partly carried over.** [ADR-014](../docs/adr/014-host-harness-strategy.md) moves Saor to a layer on a host harness. The pure logic here (scope enforcement, audit event building, identity, branch state, the memory and resolver handlers) carries over; the SDK wiring, the storage bridge, the sidecar and the transcript code stay with the parked standalone application. The [host-layer port map](../docs/architecture/host-layer-port-map.md) lists each module. The text below describes the package as built for the standalone application.
+
 This is the TypeScript agent layer — a standalone Node.js package separate from `src/` (the Svelte frontend). It does **not** run in the browser. It runs in its own process space via Tauri's sidecar mechanism, which bundles and manages external processes alongside the Tauri app.
 
 The separation from `src/` is required by the Claude Agent SDK's architecture: the SDK works by spawning Claude CLI subprocesses and communicating over stdio. That process-management model cannot run inside a browser context, so the agent layer must be a standalone Node.js package that Tauri launches as a sidecar.

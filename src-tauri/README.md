@@ -1,5 +1,7 @@
 # src-tauri/
 
+> **Status: parked.** This directory belongs to the standalone application, which [ADR-014](../docs/adr/014-host-harness-strategy.md) parks at the `harness-v0` tag. It is kept as built and is not being extended. The stores here do not depend on Tauri; see the [host-layer port map](../docs/architecture/host-layer-port-map.md), Section 3. The text below describes it as it stood.
+
 This is the Rust backend, following Tauri's standard convention where the native backend lives in `src-tauri/`. It was created by `cargo tauri init` and contains the app entry point, Tauri configuration, and all the Rust modules that power Saor's backend services.
 
 **What it is responsible for:**
