@@ -17,6 +17,8 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -24,6 +26,15 @@ import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
+
+/**
+ * The program the installed hooks name. The installer refuses one that is not
+ * there; these tests never run the hook command, so any file that exists
+ * serves, and the suite does not depend on a build.
+ */
+const PROGRAMS = {
+  scopeCheckProgram: join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'host', 'scope-check.ts'),
+};
 
 /** A registry from before the install: one agent, allowed everything. */
 const STALE_REGISTRY = {
@@ -49,7 +60,7 @@ describe('#85 agent definitions', () => {
     // What the fixture leaves is replaced by a registry that lets the coder
     // write anywhere, so a lane that holds below is the installer's doing.
     project.write(IDENTITY_REGISTRY_PATH, JSON.stringify(STALE_REGISTRY));
-    installHostLayer({ projectRoot: project.root, projectId: 'sample' });
+    installHostLayer({ ...PROGRAMS, projectRoot: project.root, projectId: 'sample' });
   });
 
   afterEach(() => {
@@ -90,7 +101,7 @@ describe('#85 agent definitions', () => {
   });
 
   it('fits the lanes and branches to the project when told to, in the registry and the definitions alike', async () => {
-    installHostLayer({ projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] }, branches: ['release/*'] });
+    installHostLayer({ ...PROGRAMS, projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] }, branches: ['release/*'] });
 
     expect(await write('coder', 'lib/app.ts')).toBe(true); // wrong branch: the fixture is on a feature branch
     const registry = JSON.parse(project.read(IDENTITY_REGISTRY_PATH)) as {
@@ -100,14 +111,14 @@ describe('#85 agent definitions', () => {
     expect(registry.agents['tester']?.scope.files).toEqual(['tests/**']);
     expect(project.read('.claude/agents/coder.md')).toContain('`lib/**`');
 
-    installHostLayer({ projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] } });
+    installHostLayer({ ...PROGRAMS, projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] } });
     expect(await write('coder', 'lib/app.ts')).toBe(false);
     expect(await write('coder', 'src/app.ts')).toBe(true);
   });
 
   it('refuses to install hooks that name a scope-check program that is not there', () => {
     expect(() =>
-      installHostLayer({ projectRoot: project.root, scopeCheckProgram: project.pathOf('nope/scope-check.js') }),
+      installHostLayer({ ...PROGRAMS, projectRoot: project.root, scopeCheckProgram: project.pathOf('nope/scope-check.js') }),
     ).toThrow(/not built/);
   });
 
@@ -185,7 +196,7 @@ describe('#85 agent definitions', () => {
       sandbox: { enabled: boolean; filesystem: { denyWrite: string[] } };
     };
 
-    expect(settings.hooks['PreToolUse']?.[0]?.hooks[0]?.command).toMatch(/scope-check\.js' pre-tool \|\| /);
+    expect(settings.hooks['PreToolUse']?.[0]?.hooks[0]?.command).toMatch(/scope-check\.ts' pre-tool \|\| /);
     expect(settings.sandbox.enabled).toBe(true);
     expect(settings.sandbox.filesystem.denyWrite).toContain(project.pathOf('.sdlc'));
   });
@@ -196,7 +207,7 @@ describe('#85 agent definitions', () => {
     writeFileSync(settingsPath, JSON.stringify({ ...settings, model: 'opus' }));
     project.write('.saor/standards/coding-standards/code-clarity.md', '# Ours\n');
 
-    const result = installHostLayer({ projectRoot: project.root, projectId: 'sample' });
+    const result = installHostLayer({ ...PROGRAMS, projectRoot: project.root, projectId: 'sample' });
 
     expect(JSON.parse(project.read('.claude/settings.json'))).toMatchObject({ model: 'opus' });
     expect(project.read('.saor/standards/coding-standards/code-clarity.md')).toBe('# Ours\n');
