@@ -43,6 +43,7 @@ import {
   type AgentLane,
   type ProjectLayerOptions,
 } from './project-layer.js';
+import { ignoreStaging } from './staging.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -125,7 +126,9 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     }
   }
 
-  if (ignoreLayerState(projectRoot)) {
+  const isLayerStateNewlyIgnored = ignoreLayerState(projectRoot);
+  const isStagingNewlyIgnored = ignoreStaging(projectRoot);
+  if (isLayerStateNewlyIgnored || isStagingNewlyIgnored) {
     written.push('.gitignore');
   }
   return { written, kept };

@@ -42,8 +42,25 @@ export interface AgentActivity {
   readonly runs: number;
 }
 
+/** How the hand-offs in the events summarized measured up against the handoff format. */
+export interface HandoffTally {
+  readonly briefs: number;
+  /** Briefs with every part the format asks for. */
+  readonly completeBriefs: number;
+  readonly briefPointers: number;
+  /** Pointers in briefs that say why they are relevant. */
+  readonly briefPointersWithReason: number;
+  readonly briefCharacters: number;
+  readonly replies: number;
+  /** Replies that gave one of the statuses the format names. */
+  readonly repliesWithStatus: number;
+  readonly replyPointers: number;
+  readonly replyCharacters: number;
+}
+
 export interface AuditSummary {
   readonly agents: readonly AgentActivity[];
+  readonly handoffs: HandoffTally;
   /** Every agent's tokens added. `undefined` when none were recorded. */
   readonly tokens: TokenTotals | undefined;
 }
@@ -86,12 +103,30 @@ export function summarizeAudit(events: readonly AuditEvent[], filter: SummaryFil
     return tally;
   };
 
+  const handoffs = { briefs: 0, completeBriefs: 0, briefPointers: 0, briefPointersWithReason: 0, briefCharacters: 0, replies: 0, repliesWithStatus: 0, replyPointers: 0, replyCharacters: 0 };
+
   for (const event of events) {
     if (filter.issueRef !== undefined && event.issueRef !== filter.issueRef) {
       continue;
     }
     const tally = tallyFor(event);
     const { details } = event;
+
+    const brief = event.eventType === 'tool.invoked' ? asRecord(details['brief']) : undefined;
+    if (brief !== undefined) {
+      handoffs.briefs += 1;
+      handoffs.completeBriefs += Array.isArray(brief['missingSections']) && brief['missingSections'].length === 0 ? 1 : 0;
+      handoffs.briefPointers += numberOf(brief['pointers']);
+      handoffs.briefPointersWithReason += numberOf(brief['pointersWithReason']);
+      handoffs.briefCharacters += numberOf(brief['length']);
+    }
+    const reply = event.eventType === 'tool.completed' ? asRecord(details['reply']) : undefined;
+    if (reply !== undefined) {
+      handoffs.replies += 1;
+      handoffs.repliesWithStatus += typeof reply['status'] === 'string' ? 1 : 0;
+      handoffs.replyPointers += numberOf(reply['pointers']);
+      handoffs.replyCharacters += numberOf(reply['length']);
+    }
 
     if (event.eventType === 'tool.invoked') {
       tally.toolCalls[event.action] = (tally.toolCalls[event.action] ?? 0) + 1;
@@ -125,7 +160,15 @@ export function summarizeAudit(events: readonly AuditEvent[], filter: SummaryFil
     runs: tally.tokensByRun.size,
   }));
   const counted = agents.flatMap((agent) => (agent.tokens !== undefined ? [agent.tokens] : []));
-  return { agents, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
+  return { agents, handoffs, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function numberOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 function isUnder(filePath: string, prefix: string | undefined): boolean {
@@ -160,6 +203,13 @@ export function formatSummary(summary: AuditSummary): string {
     lines.push(`  read:    ${agent.filesRead.length > 0 ? agent.filesRead.join(', ') : 'nothing'}`);
     lines.push(`  written: ${agent.filesWritten.length > 0 ? agent.filesWritten.join(', ') : 'nothing'}`);
     lines.push(`  tokens:  ${formatTokens(agent.tokens)}${agent.runs > 1 ? ` over ${agent.runs} runs` : ''}`);
+  }
+  const { handoffs } = summary;
+  if (handoffs.briefs > 0 || handoffs.replies > 0) {
+    lines.push(
+      `handoffs: ${handoffs.briefs} briefs (${handoffs.completeBriefs} with every part; ${handoffs.briefPointers} pointers, ${handoffs.briefPointersWithReason} with a reason; ${handoffs.briefCharacters} characters)`,
+      `          ${handoffs.replies} replies (${handoffs.repliesWithStatus} with a status; ${handoffs.replyPointers} pointers; ${handoffs.replyCharacters} characters)`,
+    );
   }
   lines.push(`all agents: ${formatTokens(summary.tokens)}`);
   return `${lines.join('\n')}\n`;

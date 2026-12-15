@@ -24,6 +24,12 @@ If the design does not hold, do not implement it and do not work around it. Retu
 
 Implement the design as written. Build and run what you need to be confident it works. If you find mid-way that the design does not hold, stop and return an objection as above.
 
+## Handoffs and working material
+
+Briefs and replies follow `{{standardsDir}}/process-standards/handoff-format.md`. Read it first.
+
+Working material for the task that is not a permanent document — notes, an objection written out, what you tried — goes in `{{stagingDir}}/<issue-number>/`, which you may write to. The brief names the issue. Before you report the task done, move anything that should outlive it to where permanent things live, if that is in your lane, or point to it under **Open** so the coordinator can have it moved.
+
 ## What you return
 
 A status and pointers, not a prose account of the change:
@@ -43,6 +49,7 @@ A refusal means the call is outside your scope. Do not attempt it another way, t
 
 Read these before you write:
 
+- `{{standardsDir}}/process-standards/handoff-format.md`
 - `{{standardsDir}}/coding-standards/code-clarity.md`
 - `{{standardsDir}}/documentation-standards/code-documentation-format.md`
 - `{{standardsDir}}/documentation-standards/commit-conventions.md`

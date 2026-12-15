@@ -30,6 +30,9 @@
  *     each agent read and write" is answered (./audit-report.ts).
  *   - `issueRef`: the issue the checked-out branch names (`87/…` → `#87`),
  *     which is the task the totals are kept per.
+ *   - `brief` and `reply` on a hand-off to a specialist: whether each has the
+ *     parts the handoff format asks for, how many pointers it carries, and how
+ *     long it is (./handoff.ts, issue #88).
  *
  * A `usage` event is cumulative for one run of one agent, and a main session
  * writes one at the end of every turn. A reader takes the last one for each
@@ -59,6 +62,7 @@ import { readBranchState } from '../git/branch-state.js';
 import { readTextFileOrUndefined } from '../git/system-git.js';
 import type { AuditEvent, AuditResult } from '../hooks/audit-logger.js';
 
+import { describeBrief, describeReply } from './handoff.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
 import { listSubAgentRuns, subAgentTranscriptPath, sumTranscriptUsage } from './token-usage.js';
@@ -199,6 +203,7 @@ function buildEvent(mode: AuditHookMode, input: HookInput, context: EventContext
       parameters: shortened(input.tool_input),
       ...(input.tool_use_id !== undefined ? { toolUseId: input.tool_use_id } : {}),
       ...fileAccessOf(input.tool_name, input.tool_input, input.cwd, context.projectRoot),
+      ...handoffOf(mode, input),
       ...hostDetails(input),
     },
     result,
@@ -262,6 +267,42 @@ function fileAccessOf(
   // A path outside the project is kept as given: it is still what was touched.
   const filePath = inProject.startsWith('..') || isAbsolute(inProject) ? absolute : inProject.split('\\').join('/');
   return { filePath, access };
+}
+
+/** The tools a coordinator hands work to a specialist with. Hosts have used both names. */
+const HANDOFF_TOOLS: readonly string[] = ['Agent', 'Task'];
+
+/**
+ * For a hand-off to a specialist: how the brief, and afterwards the reply,
+ * measure up against the handoff format (./handoff.ts). Described from the
+ * whole text, before it is cut short for the trail.
+ */
+function handoffOf(mode: AuditHookMode, input: HookInput): Record<string, unknown> {
+  if (input.tool_name === undefined || !HANDOFF_TOOLS.includes(input.tool_name)) {
+    return {};
+  }
+  const record = typeof input.tool_input === 'object' && input.tool_input !== null ? (input.tool_input as Record<string, unknown>) : {};
+  const to = typeof record['subagent_type'] === 'string' ? { handoffTo: record['subagent_type'] } : {};
+  if (mode === 'tool-invoked') {
+    return typeof record['prompt'] === 'string' ? { ...to, brief: describeBrief(record['prompt']) } : to;
+  }
+  const reply = textOf(input.tool_response);
+  return reply.length > 0 ? { ...to, reply: describeReply(reply) } : to;
+}
+
+/** The text in a tool's response, whatever shape the host gives it. */
+function textOf(response: unknown): string {
+  if (typeof response === 'string') {
+    return response;
+  }
+  if (Array.isArray(response)) {
+    return response.map(textOf).filter((text) => text.length > 0).join('\n');
+  }
+  if (typeof response === 'object' && response !== null) {
+    const record = response as Record<string, unknown>;
+    return textOf(record['text'] ?? record['content'] ?? record['result'] ?? '');
+  }
+  return '';
 }
 
 /** Why a completed tool call failed, or `undefined` when it did not. */

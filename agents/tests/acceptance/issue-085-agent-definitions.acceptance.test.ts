@@ -98,7 +98,7 @@ describe('#85 agent definitions', () => {
 
     expect(registry.projectId).toBe('sample');
     expect(Object.keys(registry.agents)).toEqual(['coordinator', 'architect', 'coder', 'tester']);
-    expect(registry.agents['coder']?.scope.files).toEqual(['src/**']);
+    expect(registry.agents['coder']?.scope.files).toEqual(['src/**', '.staging/**']);
   });
 
   it('fits the lanes and branches to the project when told to, in the registry and the definitions alike', async () => {
@@ -108,8 +108,8 @@ describe('#85 agent definitions', () => {
     const registry = JSON.parse(project.read(IDENTITY_REGISTRY_PATH)) as {
       agents: Record<string, { scope: { files: string[]; branches: string[] } }>;
     };
-    expect(registry.agents['coder']?.scope).toMatchObject({ files: ['lib/**'], branches: ['release/*'] });
-    expect(registry.agents['tester']?.scope.files).toEqual(['tests/**']);
+    expect(registry.agents['coder']?.scope).toMatchObject({ files: ['lib/**', '.staging/**'], branches: ['release/*'] });
+    expect(registry.agents['tester']?.scope.files).toEqual(['tests/**', '.staging/**']);
     expect(project.read('.claude/agents/coder.md')).toContain('`lib/**`');
 
     installHostLayer({ ...PROGRAMS, projectRoot: project.root, projectId: 'sample', lanes: { source: ['lib/**'] } });

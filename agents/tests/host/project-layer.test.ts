@@ -66,9 +66,9 @@ describe('host registry', () => {
   });
 
   it('gives each specialist its own lane, and the shell to the coder and tester only', () => {
-    expect(identity('architect').scope).toMatchObject({ files: ['docs/**'], tools: ['Read', 'Grep', 'Glob', 'Write', 'Edit'] });
-    expect(identity('coder').scope.files).toEqual(['src/**', 'lib/**']);
-    expect(identity('tester').scope.files).toEqual(['tests/**']);
+    expect(identity('architect').scope).toMatchObject({ files: ['docs/**', '.staging/**'], tools: ['Read', 'Grep', 'Glob', 'Write', 'Edit'] });
+    expect(identity('coder').scope.files).toEqual(['src/**', 'lib/**', '.staging/**']);
+    expect(identity('tester').scope.files).toEqual(['tests/**', '.staging/**']);
     expect(identity('coder').scope.tools).toContain('Bash');
     expect(identity('tester').scope.tools).toContain('Bash');
   });
@@ -82,6 +82,7 @@ describe('host registry', () => {
 
   it('lists each agent standards by the path they are installed at', () => {
     expect(identity('tester').standards).toEqual([
+      '.saor/standards/process-standards/handoff-format.md',
       '.saor/standards/process-standards/testing-requirements.md',
       '.saor/standards/coding-standards/code-clarity.md',
     ]);

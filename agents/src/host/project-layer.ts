@@ -29,6 +29,7 @@
 import { PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
 
 import { hostSandboxSettings, type HostSandboxSettings } from './sandbox-settings.js';
+import { STAGING_DIRECTORY } from './staging.js';
 
 /** Which part of a project an agent may write to. */
 export type AgentLane = 'docs' | 'source' | 'tests';
@@ -55,6 +56,9 @@ export interface HostAgent {
 const READ_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob'];
 const EDIT_TOOLS: readonly string[] = ['Write', 'Edit'];
 
+/** The handoff format every agent works to (issue #88). */
+const HANDOFF_STANDARD = 'process-standards/handoff-format.md';
+
 /** The specialists, in the order a task usually calls them. */
 const SPECIALIST_NAMES = ['architect', 'coder', 'tester'] as const;
 
@@ -68,7 +72,7 @@ export const HOST_AGENTS: readonly HostAgent[] = [
     definitionTools: [`Agent(${SPECIALIST_NAMES.join(', ')})`, ...READ_TOOLS],
     // Hosts have called the sub-agent tool both names.
     scopeTools: [...READ_TOOLS, 'Agent', 'Task'],
-    standards: ['process-standards/git-workflow.md', 'documentation-standards/issue-format.md'],
+    standards: [HANDOFF_STANDARD, 'process-standards/git-workflow.md', 'documentation-standards/issue-format.md'],
   },
   {
     name: 'architect',
@@ -79,7 +83,7 @@ export const HOST_AGENTS: readonly HostAgent[] = [
     lane: 'docs',
     definitionTools: [...READ_TOOLS, ...EDIT_TOOLS],
     scopeTools: [...READ_TOOLS, ...EDIT_TOOLS],
-    standards: ['documentation-standards/adr-format.md', 'coding-standards/code-clarity.md'],
+    standards: [HANDOFF_STANDARD, 'documentation-standards/adr-format.md', 'coding-standards/code-clarity.md'],
   },
   {
     name: 'coder',
@@ -91,6 +95,7 @@ export const HOST_AGENTS: readonly HostAgent[] = [
     definitionTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
     scopeTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
     standards: [
+      HANDOFF_STANDARD,
       'coding-standards/code-clarity.md',
       'documentation-standards/code-documentation-format.md',
       'documentation-standards/commit-conventions.md',
@@ -105,7 +110,7 @@ export const HOST_AGENTS: readonly HostAgent[] = [
     lane: 'tests',
     definitionTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
     scopeTools: [...READ_TOOLS, ...EDIT_TOOLS, 'Bash'],
-    standards: ['process-standards/testing-requirements.md', 'coding-standards/code-clarity.md'],
+    standards: [HANDOFF_STANDARD, 'process-standards/testing-requirements.md', 'coding-standards/code-clarity.md'],
   },
 ];
 
@@ -168,7 +173,8 @@ export function buildHostRegistry(options: ProjectLayerOptions): Record<string, 
           delegatedBy: agent.calledBy ?? HUMAN,
           purpose: agent.purpose,
           scope: {
-            files: agent.lane === undefined ? [] : [...options.lanes[agent.lane]],
+            // Every specialist may also write a task's working material.
+            files: agent.lane === undefined ? [] : [...options.lanes[agent.lane], `${STAGING_DIRECTORY}/**`],
             branches: [...options.branches],
             tools: [...agent.scopeTools],
           },
@@ -330,6 +336,7 @@ function templateValues(options: ProjectLayerOptions): Readonly<Record<string, s
     sourceGlobs: globs('source'),
     testGlobs: globs('tests'),
     standardsDir: STANDARDS_DIRECTORY,
+    stagingDir: STAGING_DIRECTORY,
   };
 }
 

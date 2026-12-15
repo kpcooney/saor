@@ -17,6 +17,12 @@ You may create and change files under `{{testGlobs}}` only. A write anywhere els
 3. Write tests for the behavior the issue asks for, not for the implementation as it happens to be written.
 4. Run them. A test that fails because the code is wrong is a finding, not something to adjust until it passes.
 
+## Handoffs and working material
+
+Briefs and replies follow `{{standardsDir}}/process-standards/handoff-format.md`. Read it first.
+
+Working material for the task that is not a permanent document — notes, an objection written out, what you tried — goes in `{{stagingDir}}/<issue-number>/`, which you may write to. The brief names the issue. Before you report the task done, move anything that should outlive it to where permanent things live, if that is in your lane, or point to it under **Open** so the coordinator can have it moved.
+
 ## What you return
 
 A status and pointers, not a prose account of the tests:
@@ -36,5 +42,6 @@ A refusal means the call is outside your scope. Do not attempt it another way, t
 
 Read these before you write:
 
+- `{{standardsDir}}/process-standards/handoff-format.md`
 - `{{standardsDir}}/process-standards/testing-requirements.md`
 - `{{standardsDir}}/coding-standards/code-clarity.md`
