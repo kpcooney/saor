@@ -10,6 +10,10 @@
  * that run name the agent, so a call is counted under the agent whose events
  * carry the same session and host agent id.
  *
+ * A total that is known to be too low says so: when a run has events and no
+ * model call (a session started without the launcher), and when the launcher
+ * noted that it lost some.
+ *
  * As a program:
  *
  *     node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json]
@@ -26,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import type { AuditEvent } from '../hooks/audit-logger.js';
 
 import { AUDIT_DIRECTORY } from './jsonl-audit-logger.js';
-import { addModelCall, addTokens, NO_TOKENS, readModelCalls, type ModelCall, type TokenTotals } from './token-usage.js';
+import { addModelCall, addTokens, NO_TOKENS, readUsage, type TokenTotals, type UsageRecord } from './token-usage.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
 /** What one agent did in the events summarized. */
@@ -45,6 +49,8 @@ export interface AgentActivity {
   readonly tokens: TokenTotals | undefined;
   /** Runs of the agent that made a recorded model call. */
   readonly runs: number;
+  /** Runs of the agent with events and no recorded model call. Above zero, `tokens` is too low. */
+  readonly runsNotRecorded: number;
 }
 
 /** How the hand-offs in the events summarized measured up against the handoff format. */
@@ -68,6 +74,8 @@ export interface AuditSummary {
   readonly handoffs: HandoffTally;
   /** Every agent's tokens added. `undefined` when none were recorded. */
   readonly tokens: TokenTotals | undefined;
+  /** Reports of model calls the launcher could not keep. Above zero, the figures are too low. */
+  readonly reportsLost: number;
 }
 
 export interface SummaryFilter {
@@ -87,6 +95,8 @@ interface Tally {
   tokens: TokenTotals | undefined;
   /** The runs `tokens` covers, as {@link runOf} names them. */
   runs: Set<string>;
+  /** The runs its events belong to. */
+  runsSeen: Set<string>;
 }
 
 /** One run of one agent: a session, and within it a sub-agent's run or the main session. */
@@ -97,7 +107,7 @@ function runOf(sessionId: string, hostAgentId: unknown): string {
 /** Summarize a trail by agent, in the order each agent first appears. */
 export function summarizeAudit(
   events: readonly AuditEvent[],
-  modelCalls: readonly ModelCall[] = [],
+  usage: UsageRecord = { calls: [], gaps: [] },
   filter: SummaryFilter = {},
 ): AuditSummary {
   const tallies = new Map<string, Tally>();
@@ -113,6 +123,7 @@ export function summarizeAudit(
         filesWritten: new Set(),
         tokens: undefined,
         runs: new Set(),
+        runsSeen: new Set(),
       };
       tallies.set(agent.agentId, tally);
     }
@@ -132,6 +143,7 @@ export function summarizeAudit(
       continue;
     }
     const tally = tallyFor(event);
+    tally.runsSeen.add(run);
     const { details } = event;
 
     const brief = event.eventType === 'tool.invoked' ? asRecord(details['brief']) : undefined;
@@ -167,7 +179,7 @@ export function summarizeAudit(
     }
   }
 
-  for (const call of modelCalls) {
+  for (const call of usage.calls) {
     if (filter.issueRef !== undefined && call.issueRef !== filter.issueRef) {
       continue;
     }
@@ -177,6 +189,8 @@ export function summarizeAudit(
     tally.runs.add(run);
   }
 
+  // Filtered or not: a run whose calls went to another issue was still recorded.
+  const recordedRuns = new Set(usage.calls.map((call) => runOf(call.sessionId, call.hostAgentId)));
   const agents: AgentActivity[] = [...tallies.entries()].map(([agentId, tally]) => ({
     agentId,
     agentRole: tally.agentRole,
@@ -187,9 +201,13 @@ export function summarizeAudit(
     filesWritten: [...tally.filesWritten].sort(),
     tokens: tally.tokens,
     runs: tally.runs.size,
+    runsNotRecorded: [...tally.runsSeen].filter((run) => !recordedRuns.has(run)).length,
   }));
   const counted = agents.flatMap((agent) => (agent.tokens !== undefined ? [agent.tokens] : []));
-  return { agents, handoffs, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
+  const reportsLost = usage.gaps
+    .filter((gap) => filter.issueRef === undefined || gap.issueRef === filter.issueRef)
+    .reduce((sum, gap) => sum + gap.missing, 0);
+  return { agents, handoffs, reportsLost, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -221,7 +239,8 @@ export function formatSummary(summary: AuditSummary): string {
     lines.push(`  failed: ${agent.failedCalls}   refused or reported: ${agent.violations}`);
     lines.push(`  read:    ${agent.filesRead.length > 0 ? agent.filesRead.join(', ') : 'nothing'}`);
     lines.push(`  written: ${agent.filesWritten.length > 0 ? agent.filesWritten.join(', ') : 'nothing'}`);
-    lines.push(`  tokens:  ${formatTokens(agent.tokens)}${agent.runs > 1 ? ` over ${agent.runs} runs` : ''}`);
+    const missing = agent.tokens !== undefined && agent.runsNotRecorded > 0 ? `; ${agent.runsNotRecorded} more not recorded` : '';
+    lines.push(`  tokens:  ${formatTokens(agent.tokens)}${agent.runs > 1 || missing !== '' ? ` over ${agent.runs} run${agent.runs === 1 ? '' : 's'}` : ''}${missing}`);
   }
   const { handoffs } = summary;
   if (handoffs.briefs > 0 || handoffs.replies > 0) {
@@ -231,6 +250,14 @@ export function formatSummary(summary: AuditSummary): string {
     );
   }
   lines.push(`all agents: ${formatTokens(summary.tokens)}`);
+  const runsNotRecorded = summary.agents.reduce((sum, agent) => sum + agent.runsNotRecorded, 0);
+  const reasons = [
+    ...(summary.tokens !== undefined && runsNotRecorded > 0 ? [`agent runs with no token use recorded: ${runsNotRecorded}`] : []),
+    ...(summary.reportsLost > 0 ? [`reports of token use that could not be kept: ${summary.reportsLost}`] : []),
+  ];
+  if (reasons.length > 0) {
+    lines.push(`INCOMPLETE, the figures above are too low: ${reasons.join('; ')}`);
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -261,7 +288,7 @@ export function readAuditTrail(projectRoot: string): AuditEvent[] {
 
 /** Summarize everything recorded in a project's `.sdlc/audit/`. */
 export function summarizeProject(projectRoot: string, filter: SummaryFilter = {}): AuditSummary {
-  return summarizeAudit(readAuditTrail(projectRoot), readModelCalls(projectRoot), filter);
+  return summarizeAudit(readAuditTrail(projectRoot), readUsage(projectRoot), filter);
 }
 
 function main(argv: readonly string[]): void {

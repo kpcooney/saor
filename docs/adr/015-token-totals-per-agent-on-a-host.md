@@ -34,20 +34,21 @@ How it works:
 1. **A launcher starts the session** (`agents/src/host/session.ts`). It starts a receiver on the loopback address, starts the host with its traces pointed at it, and stops it when the host exits.
 2. **Each model call is kept as one record** in `.sdlc/audit/usage/`: the run's id, the model, the four token counts, and the issue the checked-out branch names. The account's email and ids, which the traces also carry, are never written.
 3. **The report joins cost to agents by run id.** Audit events already carry the id, and the hook records every agent's stop, so a run that called no tool can be named too. A call whose run no event names is shown as unidentified, not dropped.
-4. **No guessing.** A session started without the launcher has no token use recorded, and the report says "not recorded", never zero.
+4. **No guessing.** A session started without the launcher has no token use recorded, and the report says "not recorded", never zero. A model call that arrives without one of its four counts is not taken as zero either. Whatever was reported and could not be kept is noted in the record, and the report marks its totals as too low; it does the same when an agent has a run with no recorded call.
 5. **A live check compares** the totals with the ones the host reports in its own result for the session, and fails if they differ. It is to be run against each new host version before that version's figures are trusted.
 
 ## Consequences
 
 **Positive:**
-- Token use per agent and per task, from a documented source. Because each call is recorded with its issue, a session that works on two branches is split correctly between them.
+- Token use per agent and per task, from a documented source. Because each call is recorded with its issue, a session that works on two branches is split between them. The branch is read when a call is reported, about a second after it was made, so a call made just before a switch can land on the new issue.
 - A killed session keeps everything exported up to about a second before it ended.
 - Nothing leaves the machine, and no new dependency is added.
 
 **Negative / trade-offs:**
 - Sessions have to be started with the launcher for their cost to be recorded. The scope check and the rest of the audit trail do not depend on it.
-- Traces are beta, so their names may change. The effect would be "not recorded", and the live check would fail.
-- The person's own traces export, if they have one, is replaced for that session. Their metrics and logs export is not touched.
+- Traces are beta, so their names may change. The report would then say "not recorded" or mark its totals as too low, and the live check would fail. If only the run id were renamed, every call would be counted under the coordinator, and the specialists' runs would show as not recorded.
+- The person's own traces export, if they have one, is replaced for that session. Their metrics and logs export stays as it was, on or off.
+- The launcher passes its telemetry settings with the host's `--settings`, because a person's own settings file otherwise wins over them. The host takes only one `--settings`, so a session started with the launcher cannot be given another.
 - Any program on the machine can send to the receiver while it runs. The figures are a measurement, not a control.
 
 **Neutral / notable:**

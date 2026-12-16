@@ -37,6 +37,8 @@
  * Long strings in a tool's input (a file's content) are cut short: the trail
  * records what was done, and the file itself holds what was written.
  *
+ * What looks like a password, token or key is masked first (./mask-secrets.ts).
+ *
  * A call the scope check denies still has a `tool.invoked` here: both hooks
  * run before the tool. It has no `tool.completed`, and it has the scope
  * check's own `scope.violation` or `tool.blocked` beside it.
@@ -54,6 +56,7 @@ import { describeBrief, describeReply } from './handoff.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
 import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
+import { isSecretName, MASK, maskSecrets, MAX_MASKED_LENGTH } from './mask-secrets.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
 export const AUDIT_HOOK_MODES = ['tool-invoked', 'tool-completed', 'agent-stopped'] as const;
@@ -284,7 +287,7 @@ function failureOf(input: HookInput): string | undefined {
   return undefined;
 }
 
-/** A tool's input with every long string cut short, as an object. */
+/** A tool's input with secrets masked and every long string cut short, as an object. */
 function shortened(toolInput: unknown): Record<string, unknown> {
   const value = shortenValue(toolInput);
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -300,13 +303,19 @@ function shortenValue(value: unknown): unknown {
     return value.map(shortenValue);
   }
   if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, shortenValue(inner)]));
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, typeof inner === 'string' && isSecretName(key) ? MASK : shortenValue(inner)]));
   }
   return value;
 }
 
+/**
+ * Mask, then cut: the other way round, a secret that straddles the cut would
+ * lose the part that gives it away. Only the start of a long text is looked
+ * at, since the rest is not kept.
+ */
 function cut(text: string): string {
-  return text.length <= MAX_PARAMETER_LENGTH
-    ? text
-    : `${text.slice(0, MAX_PARAMETER_LENGTH)}… [${text.length} characters in all]`;
+  const masked = maskSecrets(text.slice(0, MAX_MASKED_LENGTH));
+  return text.length <= MAX_MASKED_LENGTH && masked.length <= MAX_PARAMETER_LENGTH
+    ? masked
+    : `${masked.slice(0, MAX_PARAMETER_LENGTH)}… [${text.length} characters in all]`;
 }

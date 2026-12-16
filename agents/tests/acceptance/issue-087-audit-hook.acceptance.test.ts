@@ -246,6 +246,26 @@ describe('#87 audit hook', () => {
     expect(parameters['file_path']).toBe(project.pathOf('docs/long.md'));
   });
 
+  it('masks a secret in a command, in what a failed command said, and in a field named for one', async () => {
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    await call(CODER, 'Bash', { command: `API_TOKEN=${token} curl https://example.test/status` }, `refused: token ${token} has expired`);
+    await call(CODER, 'mcp__sample__login', { user: 'sam', password: 'correct horse' });
+
+    const trail = JSON.stringify(project.readAudit());
+    expect(trail).not.toContain(token);
+    expect(trail).not.toContain('correct horse');
+    // What was done is still there to read.
+    expect(trail).toContain('API_TOKEN=[redacted] curl https://example.test/status');
+    expect(trail).toContain('"user":"sam"');
+  });
+
+  it('masks a secret that a cut would have split', async () => {
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    await call(CODER, 'Bash', { command: `${'echo '.repeat(58)}${token} ${'echo '.repeat(50)}` });
+
+    expect(JSON.stringify(project.readAudit())).not.toContain('ghp_');
+  });
+
   it('reports token use as not recorded when the session was not started by the launcher', async () => {
     await call(CODER, 'Read', { file_path: project.pathOf('docs/design.md') });
 

@@ -33,23 +33,50 @@ const TRACES_PATH = '/v1/traces';
 /** A batch larger than this is refused, so a bad sender cannot exhaust memory. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
+/** How long requests still arriving get to finish once the receiver is told to stop. */
+const CLOSE_GRACE_MS = 2000;
+
 /** A model call before the receiver's owner adds what only it knows. */
 export type ReportedCall = Omit<ModelCall, 'issueRef'>;
+
+export interface ReceiverEvents {
+  /**
+   * A model call was reported. When this throws, the host is told the batch
+   * failed and may send it again, so the same call can be given twice, with
+   * the same id.
+   */
+  readonly onCall: (call: ReportedCall) => void;
+  /**
+   * Something arrived that may hold model calls and could not be read, so a
+   * total is now too low. `id` is the same when the same thing is sent again.
+   */
+  readonly onUnreadable: (id: string) => void;
+}
+
+/** What one exported batch says about model calls. */
+export interface BatchContents {
+  readonly calls: readonly ReportedCall[];
+  /** The ids of model calls that the host says succeeded but that lack something a record needs. */
+  readonly unreadable: readonly string[];
+}
 
 export interface TelemetryReceiver {
   /** Where the host is to send its traces. */
   readonly tracesEndpoint: string;
-  /** Stop listening, once requests already arriving are done. */
+  /** The address the system says it is listening on. */
+  readonly boundAddress: string;
+  /** Stop listening. Requests already arriving get a moment to finish; a connection that stays open after it is cut. */
   close(): Promise<void>;
 }
 
-/**
- * Start a receiver. `onCall` is given each model call as it is reported. When
- * it throws, the host is told the batch failed and may send it again, so the
- * same call can be given twice, with the same id.
- */
-export async function startTelemetryReceiver(onCall: (call: ReportedCall) => void): Promise<TelemetryReceiver> {
+export async function startTelemetryReceiver({ onCall, onUnreadable }: ReceiverEvents): Promise<TelemetryReceiver> {
+  let refusedBatches = 0;
   const server = createServer((request, response) => {
+    const refuse = (status: number): void => {
+      refusedBatches += 1;
+      onUnreadable(`batch ${refusedBatches}`);
+      answer(status);
+    };
     const answer = (status: number): void => {
       // The connection is not kept open: an idle one would hold up close().
       response.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
@@ -62,21 +89,22 @@ export async function startTelemetryReceiver(onCall: (call: ReportedCall) => voi
     }
     readBody(request).then(
       (body) => {
-        let calls: ReportedCall[];
+        let contents: BatchContents;
         try {
-          calls = modelCallsIn(JSON.parse(body));
+          contents = modelCallsIn(JSON.parse(body));
         } catch {
-          answer(400);
+          refuse(400);
           return;
         }
         try {
-          calls.forEach(onCall);
+          contents.unreadable.forEach(onUnreadable);
+          contents.calls.forEach(onCall);
           answer(200);
         } catch {
           answer(503);
         }
       },
-      () => answer(413),
+      () => refuse(413),
     );
   });
 
@@ -84,10 +112,18 @@ export async function startTelemetryReceiver(onCall: (call: ReportedCall) => voi
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const { port } = server.address() as AddressInfo;
+  const { address, port } = server.address() as AddressInfo;
   return {
     tracesEndpoint: `http://127.0.0.1:${port}${TRACES_PATH}`,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    boundAddress: address,
+    close: () =>
+      new Promise((resolve) => {
+        const cutOff = setTimeout(() => server.closeAllConnections(), CLOSE_GRACE_MS);
+        server.close(() => {
+          clearTimeout(cutOff);
+          resolve();
+        });
+      }),
   };
 }
 
@@ -107,30 +143,57 @@ async function readBody(request: IncomingMessage): Promise<string> {
 
 /**
  * The model calls in one exported batch. Other spans are skipped, and so is a
- * call with no token counts: one that failed before the model answered.
+ * call the host says failed, which carries no token counts.
  */
-export function modelCallsIn(batch: unknown): ReportedCall[] {
-  return listAt(batch, 'resourceSpans')
+export function modelCallsIn(batch: unknown): BatchContents {
+  const calls: ReportedCall[] = [];
+  const unreadable: string[] = [];
+  const spans = listAt(batch, 'resourceSpans')
     .flatMap((resource) => listAt(resource, 'scopeSpans'))
     .flatMap((scope) => listAt(scope, 'spans'))
-    .flatMap((span) => {
-      const call = recordOf(span)['name'] === MODEL_CALL_SPAN ? modelCallOf(recordOf(span)) : undefined;
-      return call !== undefined ? [call] : [];
-    });
+    .map(recordOf)
+    .filter((span) => span['name'] === MODEL_CALL_SPAN);
+  spans.forEach((span, index) => {
+    const attributes = new Map(
+      listAt(span, 'attributes').map((attribute) => [recordOf(attribute)['key'], valueOf(recordOf(attribute)['value'])]),
+    );
+    const call = modelCallOf(span, attributes);
+    if (call !== undefined) {
+      calls.push(call);
+    } else if (attributes.get('success') !== false) {
+      unreadable.push(typeof span['spanId'] === 'string' ? span['spanId'] : `call ${index}`);
+    }
+  });
+  return { calls, unreadable };
 }
 
-function modelCallOf(span: Readonly<Record<string, unknown>>): ReportedCall | undefined {
-  const attributes = new Map(
-    listAt(span, 'attributes').map((attribute) => [recordOf(attribute)['key'], valueOf(recordOf(attribute)['value'])]),
-  );
+/**
+ * The record of one model call, or `undefined` when anything it needs is
+ * missing. A missing count is not taken as zero: the host always sends all
+ * four, so one that is gone has been renamed, and a zero would hide that.
+ */
+function modelCallOf(
+  span: Readonly<Record<string, unknown>>,
+  attributes: ReadonlyMap<unknown, unknown>,
+): ReportedCall | undefined {
   const text = (key: string): string | undefined => {
     const value = attributes.get(key);
     return typeof value === 'string' && value.length > 0 ? value : undefined;
   };
   const id = span['spanId'];
   const sessionId = text('session.id');
+  const input = countOf(attributes.get('input_tokens'));
   const output = countOf(attributes.get('output_tokens'));
-  if (typeof id !== 'string' || sessionId === undefined || output === undefined) {
+  const cacheCreation = countOf(attributes.get('cache_creation_tokens'));
+  const cacheRead = countOf(attributes.get('cache_read_tokens'));
+  if (
+    typeof id !== 'string' ||
+    sessionId === undefined ||
+    input === undefined ||
+    output === undefined ||
+    cacheCreation === undefined ||
+    cacheRead === undefined
+  ) {
     return undefined;
   }
 
@@ -142,10 +205,10 @@ function modelCallOf(span: Readonly<Record<string, unknown>>): ReportedCall | un
     sessionId,
     ...(hostAgentId !== undefined ? { hostAgentId } : {}),
     ...(model !== undefined ? { model } : {}),
-    input: countOf(attributes.get('input_tokens')) ?? 0,
+    input,
     output,
-    cacheCreation: countOf(attributes.get('cache_creation_tokens')) ?? 0,
-    cacheRead: countOf(attributes.get('cache_read_tokens')) ?? 0,
+    cacheCreation,
+    cacheRead,
   };
 }
 

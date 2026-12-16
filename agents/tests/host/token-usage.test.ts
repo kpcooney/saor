@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { addModelCall, NO_TOKENS, readModelCalls, recordModelCall, USAGE_DIRECTORY, type ModelCall } from '../../src/host/token-usage.js';
+import { addModelCall, NO_TOKENS, readUsage, recordModelCall, recordUsageGap, USAGE_DIRECTORY, type ModelCall } from '../../src/host/token-usage.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
 
 const call = (id: string, output = 1): ModelCall => ({
@@ -34,7 +34,7 @@ describe('model call records', () => {
     recordModelCall(project.root, call('a'), new Date('2026-12-16T23:59:59Z'));
     recordModelCall(project.root, call('b'), new Date('2026-12-17T00:00:01Z'));
 
-    expect(readModelCalls(project.root)).toEqual([call('a'), call('b')]);
+    expect(readUsage(project.root).calls).toEqual([call('a'), call('b')]);
     expect(project.read(`${USAGE_DIRECTORY}/2026-12-17.jsonl`)).toContain('"id":"b"');
   });
 
@@ -42,17 +42,25 @@ describe('model call records', () => {
     recordModelCall(project.root, call('a', 1), new Date());
     recordModelCall(project.root, call('a', 5), new Date());
 
-    expect(readModelCalls(project.root)).toEqual([call('a', 5)]);
+    expect(readUsage(project.root).calls).toEqual([call('a', 5)]);
+  });
+
+  it('keeps a gap beside the calls', () => {
+    const gap = { missing: 2, timestamp: '2026-12-16T12:00:00.000Z', issueRef: '#87' };
+    recordModelCall(project.root, call('a'), new Date());
+    recordUsageGap(project.root, gap, new Date());
+
+    expect(readUsage(project.root)).toEqual({ calls: [call('a')], gaps: [gap] });
   });
 
   it('skips a line that is cut off or is not a record', () => {
     project.write(`${USAGE_DIRECTORY}/2026-12-16.jsonl`, `${JSON.stringify(call('a'))}\n{"id":"b"}\n7\nnull\n{"id":"c","sess`);
 
-    expect(readModelCalls(project.root)).toEqual([call('a')]);
+    expect(readUsage(project.root).calls).toEqual([call('a')]);
   });
 
   it('finds none in a project that has no record', () => {
-    expect(readModelCalls(project.root)).toEqual([]);
+    expect(readUsage(project.root)).toEqual({ calls: [], gaps: [] });
   });
 
   it('adds the four kinds of token and counts the calls', () => {
