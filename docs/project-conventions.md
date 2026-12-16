@@ -9,6 +9,7 @@ Adds to [git-workflow.md](../standards/process-standards/git-workflow.md).
 - **The project owner is Kevin.** Kevin reviews every PR, resolves the review comments, and merges.
 - **Issues** may be created without asking for tasks within the current scope (see "Scope" in [CLAUDE.md](../CLAUDE.md)).
 - **PRs** follow [pr-format.md](../standards/documentation-standards/pr-format.md).
+- **Ask before modifying** the [architecture document](architecture/sdlc-agent-architecture-research-v4.md) or the core design principles in [CLAUDE.md](../CLAUDE.md).
 - **Ask before changing scope**: adding or removing Phase 1 deliverables, or starting Phase 2 work before Phase 1 is complete.
 - **Ask before adding a dependency** the architecture does not imply: a Cargo dependency other than `rusqlite`, `thiserror`, `anyhow` or Tauri; an npm package other than `@anthropic-ai/claude-agent-sdk` or `zod`.
 - **ADR status**: the merge is what makes a decision accepted. See [docs/adr/README.md](adr/README.md).
@@ -147,7 +148,7 @@ npm run test:acceptance                               # repository root: the who
 
 A file that is in the directory but not wired in would never run, so each half has a test that fails on one: a Rust file missing its `mod` line, or a TypeScript file not named `issue-NNN-<capability>.acceptance.test.ts`. An issue that extends an earlier capability (branch scope, #58, extending scope enforcement, #7) gets its own file.
 
-"On disk" here means files and SQLite databases in a temp directory, not in-memory, so they can be reopened. The one permitted double is a spy on `console.error`.
+"On disk" here means files and SQLite databases in a temp directory, not in-memory, so they can be reopened. The one permitted double is a spy on `console.error`, and only when the behavior being pinned is that a failure is reported there. A test whose behavior depends on the branch uses a real git repository.
 
 **Which issues are covered:** the files in the two acceptance directories are the list — it is not repeated here, so it cannot drift. When work on an issue changes a covered capability, its acceptance file changes in the same PR; a new capability gets a new file. Not every Phase 1 issue has an acceptance file yet; those without one have unit and integration coverage only.
 

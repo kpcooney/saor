@@ -11,7 +11,7 @@ An acceptance test is the executable definition of done for one issue. Keep them
 **What each acceptance test must do:**
 
 - State the issue's definition of done in the file header, in terms of behavior a user of the capability would recognise.
-- Drive the capability through its public interface, against real stores: real files or a real database in a temp directory, on disk so they can be reopened. No store, hook or collaborator is mocked or replaced by a recording double, and nothing reaches into private state. The one permitted double is a spy on process output when the behavior being pinned is that a failure is reported there.
+- Drive the capability through its public interface, against real stores: real files or a real database in a temp directory, on disk so they can be reopened, and a real git repository where the branch matters. No store, hook or collaborator is mocked or replaced by a recording double, and nothing reaches into private state. The one permitted double is a spy on process output when the behavior being pinned is that a failure is reported there.
 - Verify side effects by reading them back — through a reopened store or the raw file where that is possible, not only through the handle that wrote them.
 - Carry a negative control: an assertion that fails if the capability is replaced by something degenerate. A test that a write is blocked also shows the matching in-scope write is allowed; a test that a query finds an entry also shows a non-matching query finds nothing.
 

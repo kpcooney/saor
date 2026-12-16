@@ -1,6 +1,6 @@
 # Git Workflow Standard
 
-All development work follows a branch-and-PR model. Work happens on feature branches, reviewed via GitHub pull requests, merged by the project owner. This is the primary autonomy model — implement independently on a branch, open a PR for review rather than seeking prompt-by-prompt approval.
+All development work follows a branch-and-PR model. Work happens on feature branches, reviewed via GitHub pull requests, merged by the project owner. The project owner is the person the work is done for, never an agent, whatever an agent's role is called. This is the primary autonomy model — implement independently on a branch, open a PR for review rather than seeking prompt-by-prompt approval.
 
 ## The Full Cycle
 
@@ -58,9 +58,9 @@ No approval needed before doing these:
 
 Stop and ask before doing these:
 
-- **Architecture changes** — anything that changes the project's documented architecture or design principles
+- **Architecture changes** — anything that modifies the project's architecture document or core design principles
 - **Scope changes** — adding or removing deliverables, or starting work that was set aside for later
-- **New dependencies** — adding a package the project does not already use or its architecture does not imply
+- **New dependencies** — adding any package the project does not already use, unless its architecture document names it
 - **Design questions the project's documents do not cover** — if in doubt about direction, ask rather than guess. It is better to ask than to build on the wrong assumption.
 
 ## If You're Unsure
