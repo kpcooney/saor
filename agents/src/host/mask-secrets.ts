@@ -27,8 +27,11 @@ export const MAX_MASKED_LENGTH = 20_000;
 
 const SECRET_NAME = '(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)';
 
+/** A quote that may be escaped, as in JSON inside a double-quoted shell argument: `\"`. */
+const QUOTE = `\\\\{0,7}["']`;
+
 /** A quoted or bare value, unless it is a reference to a shell variable or already masked. */
-const VALUE = `(?!"?\\$[A-Za-z_{(]|"?\\[redacted\\])(?:"[^"\\n]{1,2000}"?|'[^'\\n]{1,2000}'?|[^\\s"'&;|,)}\\]]{1,2000})`;
+const VALUE = `(?!(?:${QUOTE})?(?:\\$[A-Za-z_{(]|\\[redacted\\]))(?:\\\\{1,7}"[^"\\n]{1,2000}"?|\\\\{1,7}'[^'\\n]{1,2000}'?|"[^"\\n]{1,2000}"?|'[^'\\n]{1,2000}'?|[^\\s"'&;|,)}\\]]{1,2000})`;
 
 /** Each pattern with what replaces a match. `$1` keeps what came before the secret. */
 const RULES: readonly (readonly [RegExp, string])[] = [
@@ -40,14 +43,21 @@ const RULES: readonly (readonly [RegExp, string])[] = [
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK],
   [/\beyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,8000}(?:\.[A-Za-z0-9_-]{0,2000})?/g, MASK],
   // `Authorization: Bearer …`, in a header, a flag or JSON.
-  [/\b(authorization["']?\s{0,5}[:=]\s{0,5}["']?(?:(?:bearer|basic|token)\s{1,5})?)(?!\$|\[redacted\]|(?:bearer|basic|token)\s)[^\s"',;]{1,4000}/gi, `$1${MASK}`],
+  [
+    new RegExp(
+      `\\b(authorization(?:${QUOTE})?\\s{0,5}[:=]\\s{0,5}(?:${QUOTE})?(?:(?:bearer|basic|token)\\s{1,5})?)` +
+        `(?!\\$|\\[redacted\\]|(?:bearer|basic|token)\\s)[^\\s"',;\\\\]{1,4000}`,
+      'gi',
+    ),
+    `$1${MASK}`,
+  ],
   [/\b(bearer\s{1,5})(?!\$)[A-Za-z0-9._~+/=-]{8,4000}/gi, `$1${MASK}`],
   // `https://user:password@host`
   [/(:\/\/[^\s/:@"']{0,200}:)(?!\$)[^\s/@"']{1,500}(?=@)/g, `$1${MASK}`],
   // `curl -u user:password`
-  [/((?:^|\s)(?:-u|--user)[\s=]{1,5}["']?[^\s:"'$]{1,200}:)(?!\$)[^\s"']{1,500}/g, `$1${MASK}`],
+  [new RegExp(`((?:^|\\s)(?:-u|--user)[\\s=]{1,5}(?:${QUOTE})?[^\\s:"'$\\\\]{1,200}:)(?!\\$)[^\\s"'\\\\]{1,500}`, 'g'), `$1${MASK}`],
   // `PASSWORD=…`, `"apiKey": "…"`, `token: …`
-  [new RegExp(`(${SECRET_NAME}[A-Za-z0-9_-]{0,40}["']?\\s{0,5}[:=]\\s{0,5})${VALUE}`, 'gi'), `$1${MASK}`],
+  [new RegExp(`(${SECRET_NAME}[A-Za-z0-9_-]{0,40}(?:${QUOTE})?\\s{0,5}[:=]\\s{0,5})${VALUE}`, 'gi'), `$1${MASK}`],
   // `--password …`
   [new RegExp(`(--[A-Za-z0-9-]{0,30}${SECRET_NAME}[A-Za-z0-9-]{0,30}\\s{1,5})(?!-)${VALUE}`, 'gi'), `$1${MASK}`],
 ];

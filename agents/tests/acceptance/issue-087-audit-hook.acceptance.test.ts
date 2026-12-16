@@ -230,6 +230,15 @@ describe('#87 audit hook', () => {
     expect(project.readAudit()).toMatchObject([{ details: { filePath: 'src/dangling.ts' } }]);
   });
 
+  it('is not installed in a project whose shell may write to its program', () => {
+    const auditHookProgram = join(SOURCE, 'audit-hook.ts');
+    project.write('.claude/settings.local.json', JSON.stringify({ sandbox: { filesystem: { allowWrite: [auditHookProgram] } } }));
+
+    expect(() =>
+      installHostLayer({ projectRoot: project.root, scopeCheckProgram: join(SOURCE, 'scope-check.ts'), auditHookProgram }),
+    ).toThrow(`("${auditHookProgram}")`);
+  });
+
   it('records each action with the agent, its chain back to the human, the host run and the task', async () => {
     await call(CODER, 'Edit', { file_path: project.pathOf('src/app.ts'), old_string: '41', new_string: '42' });
 
@@ -277,8 +286,11 @@ describe('#87 audit hook', () => {
     await call(CODER, 'Bash', { command: `API_TOKEN=${token} curl https://example.test/status` }, `refused: token ${token} has expired`);
     await call(CODER, 'mcp__sample__login', { user: 'sam', password: 'correct horse' });
 
+    await call(CODER, 'Bash', { command: String.raw`curl -d "{\"password\":\"escaped-secret\"}" https://example.test/login` });
+
     const trail = JSON.stringify(project.readAudit());
     expect(trail).not.toContain(token);
+    expect(trail).not.toContain('escaped-secret');
     expect(trail).not.toContain('correct horse');
     // What was done is still there to read.
     expect(trail).toContain('API_TOKEN=[redacted] curl https://example.test/status');
