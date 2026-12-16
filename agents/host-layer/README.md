@@ -20,6 +20,8 @@ It writes, inside the project:
 | `.saor/standards/` | The standards the definitions point to. A file that already exists is left alone, so a project's own version wins. |
 | `.gitignore` | `.sdlc/` added if it is missing. |
 
+The install stops, names the setting and writes nothing if `.claude/settings.json` or `.claude/settings.local.json` already holds one that would switch the protection off: `disableAllHooks`, `sandbox.excludedCommands`, an `allowWrite` that reaches the scope check's own files, or a local override that turns the sandbox off. It does not look at your own `~/.claude/settings.json`.
+
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 
 A session has to be started as the coordinator for it to have an identity: `claude --agent coordinator`. A session started any other way is denied every tool call by the scope check.

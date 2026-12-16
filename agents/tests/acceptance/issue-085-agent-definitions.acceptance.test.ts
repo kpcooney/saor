@@ -215,4 +215,27 @@ describe('#85 agent definitions', () => {
     const hooks = (JSON.parse(project.read('.claude/settings.json')) as { hooks: { PreToolUse: unknown[] } }).hooks;
     expect(hooks.PreToolUse).toHaveLength(1);
   });
+
+  it.each(['.claude/settings.json', '.claude/settings.local.json'])(
+    'refuses a project whose %s switches hooks off, says so, and writes nothing',
+    (settingsPath) => {
+      const fresh = createHostProject({ ignoreLayerState: true });
+      try {
+        const settings = JSON.stringify({ disableAllHooks: true, sandbox: { excludedCommands: ['docker *'] } });
+        fresh.write(settingsPath, settings);
+        fresh.write(IDENTITY_REGISTRY_PATH, JSON.stringify(STALE_REGISTRY));
+
+        const install = (): unknown => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root });
+
+        expect(install).toThrow(`${settingsPath}: "disableAllHooks"`);
+        expect(install).toThrow(`${settingsPath}: "sandbox.excludedCommands"`);
+        expect(fresh.read(settingsPath)).toBe(settings);
+        expect(fresh.read(IDENTITY_REGISTRY_PATH)).toBe(JSON.stringify(STALE_REGISTRY));
+        expect(existsSync(fresh.pathOf('.claude/agents'))).toBe(false);
+        expect(existsSync(fresh.pathOf('.saor'))).toBe(false);
+      } finally {
+        fresh.remove();
+      }
+    },
+  );
 });
