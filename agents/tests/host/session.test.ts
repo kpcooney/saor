@@ -54,6 +54,47 @@ describe('runHostSession', () => {
     ]);
   });
 
+  it('gives each call the issue checked out when it was reported, when a session changes branch', async () => {
+    const result = await run(
+      `import { execFileSync } from 'node:child_process';
+       { ${send(modelCallSpan({ spanId: 'a1' }))} }
+       execFileSync('git', ['checkout', '-q', '-b', '99/next-task']);
+       { ${send(modelCallSpan({ spanId: 'a2' }))} }`,
+    );
+
+    expect(result).toMatchObject({ exitCode: 0, callsRecorded: 2 });
+    expect(readModelCalls(project.root).map((call) => [call.id, call.issueRef])).toEqual([['a1', '#86'], ['a2', '#99']]);
+  });
+
+  it("points the host's traces at the receiver over the person's own settings, and leaves their other telemetry alone", async () => {
+    const result = await run(
+      `console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([name]) => /^OTEL_|TELEMETRY/.test(name)))))`,
+      {
+        environment: {
+          PATH: process.env['PATH'],
+          CLAUDE_CODE_ENABLE_TELEMETRY: '0',
+          OTEL_TRACES_EXPORTER: 'console',
+          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'https://collector.example.test/v1/traces',
+          OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'grpc',
+          OTEL_TRACES_EXPORT_INTERVAL: '60000',
+          OTEL_METRICS_EXPORTER: 'otlp',
+          OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example.test',
+        },
+      },
+    );
+
+    expect(JSON.parse(result.output)).toEqual({
+      CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+      CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+      OTEL_TRACES_EXPORTER: 'otlp',
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1\/traces$/),
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/json',
+      OTEL_TRACES_EXPORT_INTERVAL: '1000',
+      OTEL_METRICS_EXPORTER: 'otlp',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example.test',
+    });
+  });
+
   it('counts a call once when the host sends its batch twice', async () => {
     const batch = send(modelCallSpan({ spanId: 'a1' }));
     const result = await run(`{ ${batch} } { ${batch} }`);

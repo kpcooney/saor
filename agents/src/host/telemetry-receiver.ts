@@ -39,6 +39,8 @@ export type ReportedCall = Omit<ModelCall, 'issueRef'>;
 export interface TelemetryReceiver {
   /** Where the host is to send its traces. */
   readonly tracesEndpoint: string;
+  /** The address the system says it is listening on. */
+  readonly boundAddress: string;
   /** Stop listening, once requests already arriving are done. */
   close(): Promise<void>;
 }
@@ -84,9 +86,10 @@ export async function startTelemetryReceiver(onCall: (call: ReportedCall) => voi
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const { port } = server.address() as AddressInfo;
+  const { address, port } = server.address() as AddressInfo;
   return {
     tracesEndpoint: `http://127.0.0.1:${port}${TRACES_PATH}`,
+    boundAddress: address,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

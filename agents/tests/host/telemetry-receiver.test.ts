@@ -5,6 +5,8 @@
  * the receiver answers. Every request here goes over a real loopback socket.
  */
 
+import { networkInterfaces } from 'node:os';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { modelCallsIn, startTelemetryReceiver, type ReportedCall, type TelemetryReceiver } from '../../src/host/telemetry-receiver.js';
@@ -70,7 +72,19 @@ describe('startTelemetryReceiver', () => {
   const post = (url: string, body: string) => fetch(url, { method: 'POST', body });
   const batch = JSON.stringify(traceBatch(modelCallSpan({ spanId: 'a1' }), modelCallSpan({ spanId: 'a2' })));
 
-  it('listens on the loopback address only, and hands over each call', async () => {
+  it('cannot be reached on any other address of this machine', async () => {
+    receiver = await startTelemetryReceiver(() => undefined);
+    const port = new URL(receiver.tracesEndpoint).port;
+    const others = Object.values(networkInterfaces()).flatMap((each) => each ?? []).filter((each) => each.family === 'IPv4' && !each.internal);
+    const reached = await Promise.all(
+      others.map(({ address }) => fetch(`http://${address}:${port}/v1/traces`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false)),
+    );
+
+    expect(reached).not.toContain(true);
+    expect(receiver.boundAddress).toBe('127.0.0.1');
+  });
+
+  it('gives the address the host is to send to, and hands over each call', async () => {
     const calls: ReportedCall[] = [];
     receiver = await startTelemetryReceiver((call) => calls.push(call));
 
