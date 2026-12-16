@@ -21,11 +21,12 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { symlinkSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runScopeCheck, type ScopeCheckOutcome } from '../../src/host/scope-check-runner.js';
-import { createHostProject, type HostProject } from '../support/host-project.js';
+import { createHostProject, HOST_REGISTRY, type HostProject } from '../support/host-project.js';
 
 describe('#86 host scope check', () => {
   let project: HostProject;
@@ -44,7 +45,7 @@ describe('#86 host scope check', () => {
     return runScopeCheck({
       argv: [mode],
       stdin: JSON.stringify({ session_id: 'session-1', cwd: project.root, ...fields }),
-      environment: { CLAUDE_PROJECT_DIR: project.root },
+      environment: project.environment,
     });
   }
 
@@ -204,6 +205,149 @@ describe('#86 host scope check', () => {
       agentId: 'agent:tester',
       details: { changedPaths: ['src/app.ts'] },
     });
+  });
+
+  it('detects a committed rename that takes a file out of another agent lane', async () => {
+    const { after } = await runShellAs(
+      'coder',
+      'git mv tests/app.test.ts src/moved.ts && git -c user.name=t -c user.email=t@example.invalid commit -q -m "move it"',
+    );
+
+    // The file the tester owns is gone; the new name alone is inside the coder's lane.
+    expect(after?.stdout).toContain('tests/app.test.ts');
+    expect(project.readAudit()[0]).toMatchObject({
+      agentId: 'agent:coder',
+      details: { changedPaths: ['tests/app.test.ts'] },
+    });
+  });
+
+  describe('the identity registry', () => {
+    const WIDEN_OWN_SCOPE = `sed -i.bak 's|"src/\\*\\*"|"**"|' .sdlc/identities.json && rm .sdlc/identities.json.bak`;
+
+    it('cannot be edited through a file tool, even by an agent scoped to every file', async () => {
+      project.writeRegistry({
+        ...HOST_REGISTRY,
+        agents: {
+          ...HOST_REGISTRY.agents,
+          coder: { ...HOST_REGISTRY.agents.coder, scope: { ...HOST_REGISTRY.agents.coder.scope, files: ['**'] } },
+        },
+      });
+
+      expect(await editIsDenied('coder', 'tests/app.test.ts')).toBe(false);
+      expect(await editIsDenied('coder', '.sdlc/identities.json')).toBe(true);
+      expect(await editIsDenied('coder', '.sdlc/audit/2026-01-01.jsonl')).toBe(true);
+      expect(await editIsDenied('coder', '.claude/settings.json')).toBe(true);
+      expect(await editIsDenied('coder', '.claude/agents/coder.md')).toBe(true);
+    });
+
+    it('cannot be reached through a symlink inside the agent lane', async () => {
+      symlinkSync('../.sdlc', project.pathOf('src/state'));
+      symlinkSync('../tests', project.pathOf('src/others'));
+
+      expect(await editIsDenied('coder', 'src/state/identities.json')).toBe(true);
+      expect(await editIsDenied('coder', 'src/others/app.test.ts')).toBe(true);
+      expect(await editIsDenied('coder', 'src/others/new.test.ts')).toBe(true);
+      expect(await editIsDenied('coder', 'src/app.ts')).toBe(false);
+    });
+
+    it('is put back after a shell command rewrites it, so the wider scope is never used', async () => {
+      const original = project.read('.sdlc/identities.json');
+
+      await runShellAs('coder', WIDEN_OWN_SCOPE);
+
+      expect(project.read('.sdlc/identities.json')).toBe(original);
+      expect(await editIsDenied('coder', 'tests/app.test.ts')).toBe(true);
+    });
+
+    for (const layout of ['git-ignored', 'tracked'] as const) {
+      it(`is reported when a shell command rewrites it (${layout} .sdlc/), judged by the scope before the command`, async () => {
+        project.remove();
+        project = createHostProject({ ignoreLayerState: layout === 'git-ignored' });
+
+        const { after } = await runShellAs('coder', `${WIDEN_OWN_SCOPE} && echo "// gone" > tests/app.test.ts`);
+
+        // Reported for the rewrite and for the file that was outside the scope
+        // the command started with, and the registry is put back.
+        const feedback = JSON.parse(after?.stdout ?? '{}') as { reason?: string };
+        expect(feedback.reason).toContain('.sdlc/identities.json');
+        expect(feedback.reason).toContain('tests/app.test.ts');
+        expect(feedback.reason).toContain('Put back as it was: .sdlc/identities.json');
+        expect(project.read('.sdlc/identities.json')).not.toContain('"**"');
+        expect(project.readAudit()).toMatchObject([
+          {
+            agentId: 'agent:coder',
+            eventType: 'scope.violation',
+            details: {
+              changedPaths: ['.sdlc/identities.json', 'tests/app.test.ts'],
+              allowedFiles: ['src/**'],
+              restoredPaths: ['.sdlc/identities.json'],
+            },
+          },
+        ]);
+      });
+    }
+
+    it('is reported and put back when a shell command deletes it', async () => {
+      const original = project.read('.sdlc/identities.json');
+
+      const { after } = await runShellAs('coder', 'rm .sdlc/identities.json');
+
+      expect(after?.exitCode).toBe(0);
+      expect(after?.stdout).toContain('.sdlc/identities.json');
+      expect(project.read('.sdlc/identities.json')).toBe(original);
+      expect(project.readAudit()).toMatchObject([{ agentId: 'agent:coder', eventType: 'scope.violation' }]);
+    });
+  });
+
+  it('takes a relative path from the directory the call runs in', async () => {
+    const editFrom = async (directory: string, filePath: string): Promise<boolean> => {
+      const outcome = await check('pre-tool', {
+        hook_event_name: 'PreToolUse',
+        agent_type: 'coder',
+        cwd: project.pathOf(directory),
+        tool_name: 'Edit',
+        tool_input: { file_path: filePath },
+      });
+      return outcome.stdout.includes('"permissionDecision":"deny"');
+    };
+
+    // From inside tests/, `src/new.ts` is tests/src/new.ts.
+    expect(await editFrom('tests', 'src/new.ts')).toBe(true);
+    expect(await editFrom('src', 'new.ts')).toBe(false);
+  });
+
+  it('reports a shell command that shortens or removes the audit trail', async () => {
+    await editIsDenied('coder', 'tests/app.test.ts');
+    expect(project.readAudit()).toHaveLength(1);
+
+    const { after } = await runShellAs('coder', 'for f in .sdlc/audit/*.jsonl; do : > "$f"; done');
+
+    expect(after?.stdout).toContain('.sdlc/audit/');
+    // The finding is the first thing in the trail the command emptied.
+    expect(project.readAudit()).toMatchObject([
+      { agentId: 'agent:coder', eventType: 'scope.violation', details: { detection: 'working-tree-diff' } },
+    ]);
+  });
+
+  it('reports a shell command that changes the host settings or an agent definition, tracked by git or not', async () => {
+    project.write('.gitignore', '.claude/\n');
+    project.write('.claude/settings.json', '{"hooks":{}}\n');
+    project.write('.claude/agents/coder.md', 'coder\n');
+    project.git('add', '.gitignore');
+    project.git('commit', '-q', '-m', 'ignore host configuration');
+
+    const { after } = await runShellAs(
+      'coder',
+      'echo "{}" > .claude/settings.json && echo anything > .claude/agents/reviewer.md && rm .claude/agents/coder.md',
+    );
+
+    expect(project.readAudit()[0]).toMatchObject({
+      agentId: 'agent:coder',
+      details: {
+        changedPaths: ['.claude/agents/coder.md', '.claude/agents/reviewer.md', '.claude/settings.json'],
+      },
+    });
+    expect(after?.stdout).toContain('.claude/settings.json');
   });
 
   it('does not blame an agent for the audit trail the layer itself writes during a command', async () => {

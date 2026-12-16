@@ -1,8 +1,9 @@
 /**
  * agents/src/sandbox/protected-paths.ts
  *
- * The paths an agent may never read, whatever its file scope says. Shared by
- * the two layers that confine reads (issue #56, ADR-010):
+ * The paths an agent may never read, and the paths it may never write,
+ * whatever its file scope says. The read lists are shared by the two layers
+ * that confine reads (issue #56, ADR-010):
  *
  *   - the scope-enforcement hook, which checks the explicit target of every
  *     `Read` / `Grep` / `Glob` call against these, and
@@ -30,6 +31,32 @@ export const PROTECTED_PROJECT_GLOBS: readonly string[] = [
   '.claude/settings.local.json',
   '.sdlc',
   '.sdlc/**',
+];
+
+/**
+ * Project-relative globs for what the layer's enforcement is made of. No agent
+ * may change these through a file tool, whatever its file scope says, a scope
+ * of `**` included:
+ *
+ *   - `.sdlc/` — the identity registry every scope check is decided against,
+ *     and the audit trail.
+ *   - `.claude/settings.json`, `.claude/settings.local.json` — where a host
+ *     is told to run the hooks, and what its sandbox denies.
+ *   - `.claude/agents/` — the host's definitions of the agents, their tools
+ *     included.
+ *
+ * This is a write rule, and not the same list as
+ * {@link PROTECTED_PROJECT_GLOBS}: `.env` files stay writable by an agent
+ * whose scope includes them, and agent definitions stay readable. Written in
+ * lower case; they are matched without regard to case.
+ */
+export const LAYER_STATE_GLOBS: readonly string[] = [
+  '.sdlc',
+  '.sdlc/**',
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+  '.claude/agents',
+  '.claude/agents/**',
 ];
 
 /**

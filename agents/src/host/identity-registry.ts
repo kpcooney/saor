@@ -10,10 +10,16 @@
  * told only the calling agent's name. So the scope of every agent is declared
  * up front in a registry file, and a hook looks the caller up by name.
  *
- * The registry lives under `.sdlc/`, which is a protected path (see
- * ../sandbox/protected-paths.ts): no agent can read it through a file tool,
- * and no agent's file scope includes it, so an agent cannot widen its own
- * scope by editing it.
+ * The registry lives under `.sdlc/`. What keeps an agent from widening its own
+ * scope by editing it:
+ *
+ *   - **Through a file tool, it cannot.** `.sdlc/` is refused for reads and
+ *     for writes whatever the agent's file scope says, a scope of `**`
+ *     included (see ../sandbox/protected-paths.ts).
+ *   - **Through the shell, it is detected, not prevented.** The post-shell
+ *     check compares the registry with its text from before the command and
+ *     reports a difference (./scope-check-runner.ts). Keeping the shell from
+ *     writing to `.sdlc/` at all is the host sandbox's job (#85).
  *
  * An agent's delegation chain is derived, not declared: each entry names who
  * delegates to it, and the chain is followed back to the human. An entry that

@@ -64,7 +64,7 @@ import type {
 import { readBranchState, type BranchState } from '../git/branch-state.js';
 import { readTextFileOrUndefined } from '../git/system-git.js';
 import type { AgentIdentity } from '../identity/types.js';
-import { PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
+import { LAYER_STATE_GLOBS, PROTECTED_PROJECT_GLOBS } from '../sandbox/protected-paths.js';
 import type { AuditEvent, AuditEventType, AuditLogger } from './audit-logger.js';
 
 /**
@@ -144,6 +144,19 @@ export interface ScopeEvaluationInput {
    */
   readonly cwd?: string;
   /**
+   * The directory a relative path in the call is resolved against, when that
+   * is not the project root. Defaults to `cwd`.
+   */
+  readonly workingDirectory?: string;
+  /**
+   * Turns an absolute path into the path of the file it really names: symlinks
+   * followed, and spelled as it is on disk. Without it paths are compared as
+   * written, so a symlink inside the agent's scope, or a different letter case
+   * on a case-insensitive filesystem, names a file the check does not see.
+   * When given, `cwd` must already be resolved the same way.
+   */
+  readonly resolveRealPath?: (absolutePath: string) => string;
+  /**
    * Whether `Bash` commands run inside the OS sandbox. Only `true` lets a Bash
    * call through; when omitted or `false`, Bash is denied even if it is on the
    * agent's tool allowlist, because nothing else confines what it writes.
@@ -156,6 +169,14 @@ export interface ScopeEvaluationInput {
    * git repository.
    */
   readonly currentBranch?: BranchState;
+}
+
+/** How a path named in a tool call is turned into the file it names. */
+export interface PathResolution {
+  /** See {@link ScopeEvaluationInput.workingDirectory}. */
+  readonly workingDirectory?: string;
+  /** See {@link ScopeEvaluationInput.resolveRealPath}. */
+  readonly resolveRealPath?: (absolutePath: string) => string;
 }
 
 const ALLOW: ScopeDecision = { action: 'allow' };
@@ -171,16 +192,20 @@ const ALLOW: ScopeDecision = { action: 'allow' };
  */
 export function evaluateToolCall(input: ScopeEvaluationInput): ScopeDecision {
   const { identity, toolName, toolInput } = input;
+  const resolution: PathResolution = {
+    ...(input.workingDirectory !== undefined ? { workingDirectory: input.workingDirectory } : {}),
+    ...(input.resolveRealPath !== undefined ? { resolveRealPath: input.resolveRealPath } : {}),
+  };
 
   if (FILE_MUTATING_TOOLS.includes(toolName)) {
-    const fileDecision = evaluateFileScope(identity, toolName, toolInput, input.cwd);
+    const fileDecision = evaluateFileScope(identity, toolName, toolInput, input.cwd, resolution);
     if (fileDecision.action === 'block') {
       return fileDecision;
     }
   }
 
   if (PATH_READING_TOOLS.includes(toolName)) {
-    const readDecision = evaluateReadScope(toolName, toolInput, input.cwd);
+    const readDecision = evaluateReadScope(toolName, toolInput, input.cwd, resolution);
     if (readDecision.action === 'block') {
       return readDecision;
     }
@@ -242,6 +267,7 @@ function evaluateFileScope(
   toolName: string,
   toolInput: unknown,
   cwd: string | undefined,
+  resolution: PathResolution,
 ): ScopeDecision {
   const rawPath = extractFilePath(toolInput);
   if (rawPath === undefined) {
@@ -258,7 +284,22 @@ function evaluateFileScope(
     };
   }
 
-  if (!fileIsInScope(rawPath, identity.scope.files, cwd)) {
+  // Checked before the agent's own scope: a scope of `**` does not include the
+  // layer's state, or an agent could rewrite the registry its scope is read from.
+  const relativePath = toProjectRelativePath(rawPath, cwd, resolution);
+  if (relativePath !== undefined && isLayerStatePath(relativePath)) {
+    return {
+      action: 'block',
+      violation: {
+        eventType: 'scope.violation',
+        action: `Attempted ${toolName} to ${rawPath}`,
+        reason: 'File is part of the layer state, which no agent may change',
+        details: { tool: toolName, filePath: rawPath },
+      },
+    };
+  }
+
+  if (!fileIsInScope(rawPath, identity.scope.files, cwd, resolution)) {
     return {
       action: 'block',
       violation: {
@@ -342,6 +383,7 @@ function evaluateReadScope(
   toolName: string,
   toolInput: unknown,
   cwd: string | undefined,
+  resolution: PathResolution,
 ): ScopeDecision {
   const targets = extractReadTargets(toolName, toolInput);
   if (targets === undefined) {
@@ -357,7 +399,7 @@ function evaluateReadScope(
   }
 
   for (const target of targets) {
-    const relativePath = toProjectRelativePath(target, cwd);
+    const relativePath = toProjectRelativePath(target, cwd, resolution);
     if (relativePath === undefined) {
       return blockedRead(toolName, target, 'Read target is outside the project');
     }
@@ -383,6 +425,17 @@ function blockedRead(toolName: string, target: string, reason: string): ScopeDec
 /** True when a project-relative path is one no agent may read. */
 export function isProtectedPath(relativePath: string): boolean {
   return PROTECTED_PROJECT_GLOBS.some((glob) => matchesGlob(relativePath, glob));
+}
+
+/**
+ * True when a project-relative path is part of the layer's own state, which no
+ * agent may change whatever its file scope says.
+ */
+export function isLayerStatePath(relativePath: string): boolean {
+  // Compared without regard to case: on a case-insensitive filesystem
+  // `.SDLC/` is the same directory, and nothing else has a claim to the name.
+  const lowered = relativePath.toLowerCase();
+  return LAYER_STATE_GLOBS.some((glob) => matchesGlob(lowered, glob));
 }
 
 const GLOB_CHARACTERS = /[*?[\]{}]/;
@@ -489,8 +542,9 @@ export function fileIsInScope(
   filePath: string,
   globs: readonly string[],
   cwd?: string,
+  resolution: PathResolution = {},
 ): boolean {
-  const relativePath = toProjectRelativePath(filePath, cwd);
+  const relativePath = toProjectRelativePath(filePath, cwd, resolution);
   if (relativePath === undefined) {
     return false;
   }
@@ -500,26 +554,43 @@ export function fileIsInScope(
 /**
  * Resolve a tool-supplied file path to a normalized project-relative POSIX
  * path, or `undefined` if it cannot be expressed as one (it escapes the
- * project root or is absolute outside `cwd`).
+ * project root or is absolute outside `cwd`). The project root itself is `.`.
+ *
+ * A relative path is taken from `resolution.workingDirectory`, or from `cwd`
+ * when none is given. With `resolution.resolveRealPath` the result is where
+ * the path really leads, not how it was written.
  */
-function toProjectRelativePath(filePath: string, cwd?: string): string | undefined {
+function toProjectRelativePath(
+  filePath: string,
+  cwd?: string,
+  resolution: PathResolution = {},
+): string | undefined {
   const forwardSlashed = filePath.replace(/\\/g, '/');
 
-  let candidate = forwardSlashed;
-  if (posixPath.isAbsolute(forwardSlashed)) {
-    if (cwd === undefined) {
+  let relative: string;
+  if (cwd === undefined) {
+    if (posixPath.isAbsolute(forwardSlashed)) {
       return undefined;
     }
-    const forwardCwd = cwd.replace(/\\/g, '/');
-    const relative = posixPath.relative(forwardCwd, forwardSlashed);
-    candidate = relative;
+    relative = posixPath.normalize(forwardSlashed);
+  } else {
+    const root = cwd.replace(/\\/g, '/');
+    const base = (resolution.workingDirectory ?? cwd).replace(/\\/g, '/');
+    const absolute = posixPath.resolve(base, forwardSlashed);
+    const real =
+      resolution.resolveRealPath === undefined
+        ? absolute
+        : resolution.resolveRealPath(absolute).replace(/\\/g, '/');
+    relative = posixPath.relative(root, real);
   }
 
-  const normalized = posixPath.normalize(candidate);
-  if (normalized === '..' || normalized.startsWith('../') || posixPath.isAbsolute(normalized)) {
+  if (relative === '' || relative === '.') {
+    return '.';
+  }
+  if (relative === '..' || relative.startsWith('../') || posixPath.isAbsolute(relative)) {
     return undefined;
   }
-  return normalized.replace(/^\.\//, '');
+  return relative.replace(/^\.\//, '');
 }
 
 /**
