@@ -71,7 +71,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
-  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -80,7 +79,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { z } from 'zod/v4';
 
@@ -97,6 +96,7 @@ import {
   type IdentityRegistry,
 } from './identity-registry.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
+import { isSymlink, realPathOf } from './real-path.js';
 import {
   changedPaths,
   COMMIT_ID_PATTERN,
@@ -472,6 +472,14 @@ async function writeAuditEvent(logger: AuditLogger, event: AuditEvent): Promise<
   }
 }
 
+/** The directory shell records are kept under, for every project. */
+export function stateDirectoryOf(environment: Readonly<Record<string, string | undefined>>): string {
+  const configured = environment[STATE_DIR_VARIABLE];
+  return configured !== undefined && configured.length > 0
+    ? configured
+    : join(homedir(), DEFAULT_STATE_DIRECTORY);
+}
+
 /**
  * Where a call's shell record is kept: outside the project, under a directory
  * named for the project root. The file name is built from the host's ids, with
@@ -483,51 +491,10 @@ function shellRecordPathFor(
   projectRoot: string,
   call: HostToolCall,
 ): string {
-  const configured = environment[STATE_DIR_VARIABLE];
-  const stateDirectory =
-    configured !== undefined && configured.length > 0
-      ? configured
-      : join(homedir(), DEFAULT_STATE_DIRECTORY);
   const projectKey = createHash('sha256').update(projectRoot).digest('hex').slice(0, 16);
   const safe = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, '');
   const name = `${safe(call.sessionId)}-${safe(call.toolUseId ?? 'call')}.json`;
-  return join(stateDirectory, projectKey, 'shell-records', name);
-}
-
-/**
- * The path of the file an absolute path really names: symlinks followed, and
- * spelled as it is on disk. The part of the path that does not exist yet is
- * kept as written, under the real path of the nearest directory that does.
- *
- * Throws for a symlink that leads nowhere: a write through it would create a
- * file this function cannot name, so the call cannot be checked.
- */
-function realPathOf(absolutePath: string): string {
-  const missing: string[] = [];
-  let existing = absolutePath;
-  for (;;) {
-    try {
-      return join(realpathSync.native(existing), ...missing);
-    } catch {
-      if (isSymlink(existing)) {
-        throw new Error(`${existing} is a symbolic link that cannot be followed`);
-      }
-    }
-    const parent = dirname(existing);
-    if (parent === existing) {
-      return absolutePath;
-    }
-    missing.unshift(basename(existing));
-    existing = parent;
-  }
-}
-
-function isSymlink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
+  return join(stateDirectoryOf(environment), projectKey, 'shell-records', name);
 }
 
 function hashOf(content: Buffer): string {

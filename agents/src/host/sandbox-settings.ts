@@ -35,8 +35,8 @@ import { join } from 'node:path';
 
 /**
  * What the sandboxed shell may not write inside a project, relative to its
- * root: the registry and audit trail, the host's settings, and its agent
- * definitions. The same paths no agent may change through a file tool
+ * root: the registry and audit trail, the host's settings, its agent
+ * definitions, and the standards the agents are held to. The same paths no agent may change through a file tool
  * (../sandbox/protected-paths.ts, `LAYER_STATE_GLOBS`).
  */
 export const SHELL_WRITE_DENIED_PATHS: readonly string[] = [
@@ -44,6 +44,7 @@ export const SHELL_WRITE_DENIED_PATHS: readonly string[] = [
   '.claude/settings.json',
   '.claude/settings.local.json',
   '.claude/agents',
+  '.saor',
 ];
 
 /** The `sandbox` block of a host's settings file. */

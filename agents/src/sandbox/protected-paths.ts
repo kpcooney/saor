@@ -44,6 +44,7 @@ export const PROTECTED_PROJECT_GLOBS: readonly string[] = [
  *     is told to run the hooks, and what its sandbox denies.
  *   - `.claude/agents/` — the host's definitions of the agents, their tools
  *     included.
+ *   - `.saor/` — the standards the agents are held to.
  *
  * This is a write rule, and not the same list as
  * {@link PROTECTED_PROJECT_GLOBS}: `.env` files stay writable by an agent
@@ -57,6 +58,8 @@ export const LAYER_STATE_GLOBS: readonly string[] = [
   '.claude/settings.local.json',
   '.claude/agents',
   '.claude/agents/**',
+  '.saor',
+  '.saor/**',
 ];
 
 /**
