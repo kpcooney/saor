@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { isSecretName, maskSecrets, MAX_MASKED_LENGTH } from '../../src/host/mask-secrets.js';
+import { isSecretName, maskAndCut, maskSecrets, MAX_MASKED_LENGTH } from '../../src/host/mask-secrets.js';
 
 const body = 'a1B2c3D4'.repeat(5);
 
@@ -83,6 +83,42 @@ describe('maskSecrets', () => {
     maskSecrets(text);
 
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('a long secret', () => {
+  const long = 'aB3/'.repeat(2500);
+
+  it.each([
+    ['a named value', `KEYS_TOKEN=${long}`],
+    ['a quoted value', `"password": "${long}"`],
+    ['an escaped value', String.raw`\"password\": \"${long}\"`],
+    ['an option', `--password ${long}`],
+    ['a header', `Authorization: Bearer ${long}`],
+    ['a login', `curl -u sam:${long}`],
+    ['a token with a format', `${'sk-ant'}-${long.replaceAll('/', '_')}`],
+    ['a GitHub token', `${'ghp'}_${long.replaceAll('/', '_')}`],
+  ])('is masked to its end: %s', (_what, text) => {
+    expect(maskSecrets(`${text} end`)).not.toMatch(/aB3/);
+    expect(maskSecrets(`${text} end`)).toMatch(/ end$/);
+  });
+
+  it('is masked to its end when a quote in it is escaped', () => {
+    expect(maskSecrets(String.raw`password="ab\"cdefgh" next`)).toBe('password=[redacted] next');
+  });
+});
+
+describe('maskAndCut', () => {
+  it('keeps a short text whole and notes the length of a longer one', () => {
+    expect(maskAndCut('npm test', 20)).toBe('npm test');
+    expect(maskAndCut('x'.repeat(30), 20)).toBe(`${'x'.repeat(20)}… [30 characters in all]`);
+  });
+
+  it.each([1, 5, 12, 30])('leaves nothing of a secret that starts %d characters before the end of what is masked', (before) => {
+    const filler = 'echo '.repeat(MAX_MASKED_LENGTH / 5).slice(0, MAX_MASKED_LENGTH - before - 1);
+    const text = `${filler} ${'ghp'}_${body} ${'echo '.repeat(50)}`;
+
+    expect(maskAndCut(text, MAX_MASKED_LENGTH).replace(filler, '')).toMatch(/^ (\[redacted\])?… \[\d+ characters in all\]$/);
   });
 });
 

@@ -205,7 +205,8 @@ export function summarizeAudit(
   }));
   const counted = agents.flatMap((agent) => (agent.tokens !== undefined ? [agent.tokens] : []));
   const reportsLost = usage.gaps
-    .filter((gap) => filter.issueRef === undefined || gap.issueRef === filter.issueRef)
+    // A gap that names no issue could belong to any of them.
+    .filter((gap) => filter.issueRef === undefined || gap.issueRef === undefined || gap.issueRef === filter.issueRef)
     .reduce((sum, gap) => sum + gap.missing, 0);
   return { agents, handoffs, reportsLost, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
 }
@@ -228,10 +229,7 @@ function isUnder(filePath: string, prefix: string | undefined): boolean {
 
 /** A summary as text a person reads. */
 export function formatSummary(summary: AuditSummary): string {
-  if (summary.agents.length === 0) {
-    return 'No audit events.\n';
-  }
-  const lines: string[] = [];
+  const lines: string[] = summary.agents.length === 0 ? ['No audit events.'] : [];
   for (const agent of summary.agents) {
     const calls = Object.entries(agent.toolCalls).map(([tool, count]) => `${tool} ${count}`);
     lines.push(`${agent.agentId} (${agent.agentRole})`);
@@ -249,7 +247,9 @@ export function formatSummary(summary: AuditSummary): string {
       `          ${handoffs.replies} replies (${handoffs.repliesWithStatus} with a status; ${handoffs.replyPointers} pointers; ${handoffs.replyCharacters} characters)`,
     );
   }
-  lines.push(`all agents: ${formatTokens(summary.tokens)}`);
+  if (summary.agents.length > 0) {
+    lines.push(`all agents: ${formatTokens(summary.tokens)}`);
+  }
   const runsNotRecorded = summary.agents.reduce((sum, agent) => sum + agent.runsNotRecorded, 0);
   const reasons = [
     ...(summary.tokens !== undefined && runsNotRecorded > 0 ? [`agent runs with no token use recorded: ${runsNotRecorded}`] : []),

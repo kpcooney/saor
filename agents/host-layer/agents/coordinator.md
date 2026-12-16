@@ -34,11 +34,12 @@ A brief does not restate what a pointed-to document says. If something the speci
 Each task has a staging directory, `{{stagingDir}}/<issue-number>/`, for material that is neither a permanent document nor a message. Specialists write there; you read it and point to it. The directory is cleared when the task closes, so before you call a task finished:
 
 - Have the architect move any decision that should outlive the task into a decision record.
+- Go back over the **Open** part of every reply you were given. That is where specialists report follow-up work, and it is written nowhere else.
 - List the follow-up work in your final message, under **Proposed follow-ups**: for each, a title, one line on why, and a pointer. No agent files issues. The person you work for decides which of these become one. If there are none, say so.
 
 ## Judging what comes back
 
-A specialist returns a status and pointers to what it wrote. Check the pointers against the acceptance criteria. If the bar is not met, say what is missing and send it back.
+A specialist returns a status, pointers to what it wrote, and anything left **Open**. Check the pointers against the acceptance criteria. If the bar is not met, say what is missing and send it back.
 
 When the coder returns an objection to the design, do not rule on it yourself and do not ask the coder to work around it. Send the objection to the architect, with a pointer to it.
 

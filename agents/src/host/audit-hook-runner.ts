@@ -56,7 +56,7 @@ import { describeBrief, describeReply } from './handoff.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
 import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
-import { isSecretName, MASK, maskSecrets, MAX_MASKED_LENGTH } from './mask-secrets.js';
+import { isSecretName, MASK, maskAndCut } from './mask-secrets.js';
 import { realPathOf } from './real-path.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
@@ -288,14 +288,14 @@ function whereItReallyIs(absolutePath: string): string {
 /** Why a completed tool call failed, or `undefined` when it did not. */
 function failureOf(input: HookInput): string | undefined {
   if (input.hook_event_name === 'PostToolUseFailure') {
-    return typeof input.error === 'string' && input.error.length > 0 ? cut(input.error) : 'The tool call failed';
+    return typeof input.error === 'string' && input.error.length > 0 ? keep(input.error) : 'The tool call failed';
   }
   const response = input.tool_response;
   if (typeof response === 'object' && response !== null) {
     const record = response as Record<string, unknown>;
     if (record['is_error'] === true || record['isError'] === true) {
       const message = record['error'] ?? record['message'];
-      return typeof message === 'string' && message.length > 0 ? cut(message) : 'Tool reported an error';
+      return typeof message === 'string' && message.length > 0 ? keep(message) : 'Tool reported an error';
     }
   }
   return undefined;
@@ -311,7 +311,7 @@ function shortened(toolInput: unknown): Record<string, unknown> {
 
 function shortenValue(value: unknown): unknown {
   if (typeof value === 'string') {
-    return cut(value);
+    return keep(value);
   }
   if (Array.isArray(value)) {
     return value.map(shortenValue);
@@ -322,14 +322,6 @@ function shortenValue(value: unknown): unknown {
   return value;
 }
 
-/**
- * Mask, then cut: the other way round, a secret that straddles the cut would
- * lose the part that gives it away. Only the start of a long text is looked
- * at, since the rest is not kept.
- */
-function cut(text: string): string {
-  const masked = maskSecrets(text.slice(0, MAX_MASKED_LENGTH));
-  return text.length <= MAX_MASKED_LENGTH && masked.length <= MAX_PARAMETER_LENGTH
-    ? masked
-    : `${masked.slice(0, MAX_PARAMETER_LENGTH)}… [${text.length} characters in all]`;
+function keep(text: string): string {
+  return maskAndCut(text, MAX_PARAMETER_LENGTH);
 }

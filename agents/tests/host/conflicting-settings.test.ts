@@ -6,7 +6,8 @@
  * tests/acceptance/issue-085-agent-definitions.acceptance.test.ts.
  */
 
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -54,6 +55,31 @@ describe('findConflictingSettings', () => {
   ])('finds %s in the local file, which wins, and not in the shared one, where the merge overwrites it', (key, sandbox) => {
     expect(find({ sandbox }, HOST_LOCAL_SETTINGS_PATH)).toEqual([expect.stringContaining(`"${key}"`)]);
     expect(find({ sandbox })).toEqual([]);
+  });
+
+  it.each(['~/.*', '~/.saor/*/records', '/tools/*/dist', '/tools/sao?', '/**'])('finds an allowWrite with a wildcard, %j, that could reach them', (entry) => {
+    expect(find(allowWrite(entry))).toEqual([expect.stringContaining(`("${entry}")`)]);
+  });
+
+  it('finds an allowWrite that reaches them through a link, on either side', () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'saor-conflicts-')));
+    try {
+      mkdirSync(join(directory, 'real/state'), { recursive: true });
+      symlinkSync(join(directory, 'real'), join(directory, 'link'));
+      for (const [allowed, reliedOn] of [['link', 'real/state'], ['real', 'link/state']] as const) {
+        const context = { projectRoot: '/work/project', reliedOnPaths: [join(directory, reliedOn)] };
+        expect(findConflictingSettings(HOST_SETTINGS_PATH, allowWrite(join(directory, allowed)), context)).toHaveLength(1);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['SAOR_STATE_DIR', 'SAOR_HOOK_INPUT_LOG'])('finds %s in the env of either file', (name) => {
+    for (const path of [HOST_SETTINGS_PATH, HOST_LOCAL_SETTINGS_PATH]) {
+      expect(find({ env: { [name]: '/tmp/x', OTHER: '1' } }, path)).toEqual([expect.stringContaining(`"env.${name}"`)]);
+    }
+    expect(find({ env: { OTHER: '1' } })).toEqual([]);
   });
 
   it('accepts settings that do not weaken anything, and ones of the wrong shape', () => {

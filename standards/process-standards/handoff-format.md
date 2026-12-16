@@ -46,13 +46,14 @@ done
 - `.staging/88/notes.md` — what was tried and dropped
 
 ## Open
-- Anything the coordinator has to decide. Leave the heading out when there is nothing.
+- Anything the coordinator has to decide, and follow-up work. Leave the heading out when there is nothing.
 ```
 
 Rules for a reply:
 
 - **Status is one word**: `done`, `objection`, `blocked`, `passing` or `failing`.
 - **Every file written or changed is a pointer.** Nothing else about the work is said: it is in the files.
+- **Follow-up work goes under Open**, one line each with a pointer: work the task turned up and did not do, and anything in the staging directory that should be kept and is not in the specialist's lane.
 - **An objection or a block is a pointer too**: to the file and lines that show the problem, or to a note in the staging directory that sets it out.
 
 ## The staging directory
@@ -64,6 +65,6 @@ Working material that is neither a permanent document nor a message: design note
 - **Who writes**: every specialist may write there. The coordinator reads it.
 - **Before the task closes**, anything that should outlive it is promoted. Then the directory is cleared.
   - **A decision** goes into an ADR, written by a specialist.
-  - **Follow-up work** is listed by the coordinator in its final message, each item with a title, a reason and a pointer. The person it works for decides which become issues. Agents do not file them.
+  - **Follow-up work** is collected by the coordinator from the **Open** part of every reply and listed in its final message, each item with a title, a reason and a pointer. The person it works for decides which become issues. Agents do not file them.
 
 The staging directory is not memory. Nothing in it is expected to exist after the task.
