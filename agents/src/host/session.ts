@@ -28,9 +28,9 @@
 import { spawn, type StdioOptions } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { issueOfBranch } from './issue-branch.js';
+import { isStartedProgram } from './real-path.js';
 import { startTelemetryReceiver } from './telemetry-receiver.js';
 import { recordModelCall, recordUsageGap } from './token-usage.js';
 
@@ -212,7 +212,7 @@ async function main(argv: readonly string[]): Promise<void> {
   process.exitCode = result.exitCode ?? 1;
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isStartedProgram(import.meta.url)) {
   main(process.argv.slice(2)).catch((error: unknown) => {
     console.error(`session: ${messageOf(error)}`);
     process.exitCode = 1;

@@ -19,7 +19,8 @@
  * That a host sends these inputs, and this telemetry, is checked by the live check (src/verify-host-audit.ts).
  */
 
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -202,6 +203,31 @@ describe('#87 audit hook', () => {
 
     expect(agentIn(summary, 'architect')).toMatchObject({ filesRead: [], filesWritten: ['docs/staging/design-notes.md'] });
     expect(agentIn(summary, 'coder')).toMatchObject({ filesRead: ['docs/staging/design-notes.md'], filesWritten: [] });
+  });
+
+  it('names the file a path really leads to, when the project or the file is reached through a link', async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'saor-link-'));
+    try {
+      const linkedRoot = join(elsewhere, 'project');
+      symlinkSync(project.root, linkedRoot);
+      symlinkSync(project.pathOf('src/app.ts'), project.pathOf('src/alias.ts'));
+
+      await call(CODER, 'Write', { file_path: join(linkedRoot, 'src/new/file.ts'), content: 'x' });
+      await call(CODER, 'Read', { file_path: project.pathOf('src/alias.ts') });
+
+      const [coder] = summarizeProject(linkedRoot, { under: 'src' }).agents;
+      expect(coder).toMatchObject({ filesWritten: ['src/new/file.ts'], filesRead: ['src/app.ts'] });
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('still records a call on a link that leads nowhere', async () => {
+    symlinkSync('gone.ts', project.pathOf('src/dangling.ts'));
+    const input = { ...baseInput(CODER, 'PreToolUse'), tool_name: 'Write', tool_input: { file_path: project.pathOf('src/dangling.ts') }, tool_use_id: 'toolu_9' };
+    await audit('tool-invoked', input);
+
+    expect(project.readAudit()).toMatchObject([{ details: { filePath: 'src/dangling.ts' } }]);
   });
 
   it('records each action with the agent, its chain back to the human, the host run and the task', async () => {

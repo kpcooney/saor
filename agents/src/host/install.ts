@@ -20,6 +20,8 @@
  *   - The host settings file is merged into, not replaced. A setting already
  *     there that would switch the layer's protection off stops the install
  *     before anything is written (./conflicting-settings.ts).
+ *   - Nothing is written through a symbolic link: one on the way to a file
+ *     stops the install before anything is written.
  *   - A standards file that already exists is left alone: that is how a
  *     project overrides a system default.
  *
@@ -46,6 +48,7 @@ import {
   type AgentLane,
   type ProjectLayerOptions,
 } from './project-layer.js';
+import { isStartedProgram, linkOnTheWayTo } from './real-path.js';
 import { stateDirectoryOf } from './scope-check-runner.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -81,8 +84,9 @@ export interface InstallResult {
 
 /**
  * Install the host layer into a project. Throws, having written nothing, if
- * the project root does not exist, the scope-check program is not built, or
- * the project has a setting that would switch the layer's protection off.
+ * the project root does not exist, the scope-check program is not built,
+ * the project has a setting that would switch the layer's protection off, or a
+ * symbolic link is on the way to a file to be written.
  */
 export function installHostLayer(options: InstallOptions): InstallResult {
   const projectRoot = realpathSync(resolve(options.projectRoot));
@@ -108,42 +112,59 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     [HOST_LOCAL_SETTINGS_PATH]: readJsonObject(join(projectRoot, HOST_LOCAL_SETTINGS_PATH)),
   });
 
-  const written: string[] = [];
+  // Everything is decided before anything is written, so a refusal leaves the project as it was.
+  const files = new Map<string, string>();
   const kept: string[] = [];
-  const write = (relativePath: string, content: string): void => {
-    const absolutePath = join(projectRoot, relativePath);
-    mkdirSync(dirname(absolutePath), { recursive: true });
-    writeFileSync(absolutePath, content, 'utf8');
-    written.push(relativePath);
-  };
 
   for (const agent of HOST_AGENTS) {
     const template = readFileSync(join(TEMPLATES_DIRECTORY, `${agent.name}.md`), 'utf8');
-    write(`${HOST_AGENTS_DIRECTORY}/${agent.name}.md`, renderAgentDefinition(template, layer));
+    files.set(`${HOST_AGENTS_DIRECTORY}/${agent.name}.md`, renderAgentDefinition(template, layer));
   }
 
   const registryText = `${JSON.stringify(buildHostRegistry(layer), null, 2)}\n`;
   // Parsed before it is written: a registry the scope check would reject
   // blocks every tool call in the project.
   parseIdentityRegistry(registryText);
-  write(IDENTITY_REGISTRY_PATH, registryText);
+  files.set(IDENTITY_REGISTRY_PATH, registryText);
 
   const settings = mergeHostSettings(existingSettings, buildHostSettings(layer));
-  write(HOST_SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`);
+  files.set(HOST_SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`);
 
   for (const standard of new Set(HOST_AGENTS.flatMap((agent) => agent.standards))) {
     const relativePath = `${STANDARDS_DIRECTORY}/${standard}`;
     if (existsSync(join(projectRoot, relativePath))) {
       kept.push(relativePath);
     } else {
-      write(relativePath, readFileSync(join(SYSTEM_STANDARDS_DIRECTORY, standard), 'utf8'));
+      files.set(relativePath, readFileSync(join(SYSTEM_STANDARDS_DIRECTORY, standard), 'utf8'));
     }
   }
 
+  refuseLinks(projectRoot, [...files.keys(), '.gitignore']);
+
+  for (const [relativePath, content] of files) {
+    const absolutePath = join(projectRoot, relativePath);
+    mkdirSync(dirname(absolutePath), { recursive: true });
+    writeFileSync(absolutePath, content, 'utf8');
+  }
+  const written = [...files.keys()];
   if (ignoreLayerState(projectRoot)) {
     written.push('.gitignore');
   }
   return { projectRoot, written, kept };
+}
+
+/** Throw, naming every one, if a symbolic link is on the way to a file to be written. */
+function refuseLinks(projectRoot: string, relativePaths: readonly string[]): void {
+  const links = new Set(relativePaths.flatMap((path) => linkOnTheWayTo(projectRoot, path) ?? []));
+  if (links.size > 0) {
+    throw new Error(
+      [
+        'the install would write through a symbolic link. Nothing was installed.',
+        ...[...links].map((link) => `  - ${link}`),
+        'Replace it with a real file or directory and install again.',
+      ].join('\n'),
+    );
+  }
 }
 
 /** Throw, naming every one, if the project's settings files hold a setting that would switch protection off. */
@@ -259,6 +280,6 @@ function main(): void {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isStartedProgram(import.meta.url)) {
   main();
 }
