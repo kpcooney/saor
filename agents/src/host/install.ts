@@ -20,7 +20,7 @@
  *   - The host settings file is merged into, not replaced. A setting already
  *     there that would switch the layer's protection off stops the install
  *     before anything is written (./conflicting-settings.ts).
- *   - Nothing is written through a symbolic link: one on the way to a file
+ *   - A symbolic link on the way to any file the layer writes or relies on
  *     stops the install before anything is written.
  *   - A standards file that already exists is left alone: that is how a
  *     project overrides a system default.
@@ -32,7 +32,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { findConflictingSettings, HOST_LOCAL_SETTINGS_PATH } from './conflicting-settings.js';
+import { contains, findConflictingSettings, HOST_LOCAL_SETTINGS_PATH } from './conflicting-settings.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry } from './identity-registry.js';
 import {
   buildHostRegistry,
@@ -48,8 +48,9 @@ import {
   type AgentLane,
   type ProjectLayerOptions,
 } from './project-layer.js';
-import { isStartedProgram, linkOnTheWayTo } from './real-path.js';
+import { isStartedProgram, linkOnTheWayTo, realPathOf } from './real-path.js';
 import { stateDirectoryOf } from './scope-check-runner.js';
+import { USAGE_DIRECTORY } from './token-usage.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -61,6 +62,9 @@ const SYSTEM_STANDARDS_DIRECTORY = join(HERE, '..', '..', '..', 'standards');
 const BUILT_SCOPE_CHECK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'scope-check.js');
 /** The built audit-hook program the hooks run. */
 const BUILT_AUDIT_HOOK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'audit-hook.js');
+
+/** Files the layer relies on that an install does not write, relative to the project root. */
+const PATHS_KEPT_FROM_AGENTS: readonly string[] = [HOST_LOCAL_SETTINGS_PATH, USAGE_DIRECTORY];
 
 /** What to install, and where. */
 export interface InstallOptions {
@@ -86,7 +90,7 @@ export interface InstallResult {
  * Install the host layer into a project. Throws, having written nothing, if
  * the project root does not exist, the scope-check program is not built,
  * the project has a setting that would switch the layer's protection off, or a
- * symbolic link is on the way to a file to be written.
+ * symbolic link is on the way to a file the layer writes or relies on.
  */
 export function installHostLayer(options: InstallOptions): InstallResult {
   const projectRoot = realpathSync(resolve(options.projectRoot));
@@ -106,6 +110,8 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     }
   }
 
+  // Before the settings are read: a link could lead to something that is not a file.
+  refuseLinks(projectRoot, [HOST_SETTINGS_PATH, ...PATHS_KEPT_FROM_AGENTS, '.gitignore']);
   const existingSettings = readJsonObject(join(projectRoot, HOST_SETTINGS_PATH));
   refuseConflictingSettings(layer, {
     [HOST_SETTINGS_PATH]: existingSettings,
@@ -139,7 +145,7 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     }
   }
 
-  refuseLinks(projectRoot, [...files.keys(), '.gitignore']);
+  refuseLinks(projectRoot, [...files.keys(), ...kept]);
 
   for (const [relativePath, content] of files) {
     const absolutePath = join(projectRoot, relativePath);
@@ -153,13 +159,13 @@ export function installHostLayer(options: InstallOptions): InstallResult {
   return { projectRoot, written, kept };
 }
 
-/** Throw, naming every one, if a symbolic link is on the way to a file to be written. */
+/** Throw, naming every one, if a symbolic link is on the way to a file the layer writes or relies on. */
 function refuseLinks(projectRoot: string, relativePaths: readonly string[]): void {
   const links = new Set(relativePaths.flatMap((path) => linkOnTheWayTo(projectRoot, path) ?? []));
   if (links.size > 0) {
     throw new Error(
       [
-        'the install would write through a symbolic link. Nothing was installed.',
+        'the layer would use a file through a symbolic link, where an agent may be able to change it. Nothing was installed.',
         ...[...links].map((link) => `  - ${link}`),
         'Replace it with a real file or directory and install again.',
       ].join('\n'),
@@ -174,8 +180,18 @@ function refuseConflictingSettings(
 ): void {
   const context = {
     projectRoot: layer.projectRoot,
-    reliedOnPaths: [stateDirectoryOf(process.env), layer.scopeCheckProgram, layer.auditHookProgram],
+    reliedOnPaths: [resolve(stateDirectoryOf(process.env)), ...new Set([...packageOf(layer.scopeCheckProgram), ...packageOf(layer.auditHookProgram)])],
   };
+  const insideProject = context.reliedOnPaths.filter((path) => contains(layer.projectRoot, realPathOf(path)));
+  if (insideProject.length > 0) {
+    throw new Error(
+      [
+        "the layer's own files are inside this project, where the shell can write to them. Nothing was installed.",
+        ...insideProject.map((path) => `  - ${path}`),
+        'Keep the programs and the state directory somewhere else and install again.',
+      ].join('\n'),
+    );
+  }
   const conflicts = Object.entries(settingsFiles).flatMap(([path, settings]) =>
     findConflictingSettings(path, settings, context),
   );
@@ -188,6 +204,16 @@ function refuseConflictingSettings(
       ].join('\n'),
     );
   }
+}
+
+/**
+ * The package a program belongs to, and its dependencies where those are kept
+ * elsewhere. The program file only starts the work: a change to any module it
+ * loads changes what it does.
+ */
+function packageOf(program: string): string[] {
+  const packageDirectory = resolve(dirname(program), '..', '..');
+  return [packageDirectory, realPathOf(join(packageDirectory, 'node_modules'))];
 }
 
 /** A JSON object read from a file, or `{}` when there is no file. Throws when the file is not a JSON object. */

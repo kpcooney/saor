@@ -99,7 +99,8 @@ export async function runHostSession(options: HostSessionOptions): Promise<HostS
   }
   const projectRoot = realpathSync(resolve(options.projectRoot));
   const recorded = new Set<string>();
-  const lost = new Set<string>();
+  /** What was lost, with the issue checked out when it was. */
+  const lost = new Map<string, string | undefined>();
   let recordingError: string | undefined;
 
   const receiver = await startTelemetryReceiver({
@@ -110,11 +111,11 @@ export async function runHostSession(options: HostSessionOptions): Promise<HostS
         lost.delete(call.id);
       } catch (error) {
         recordingError = messageOf(error);
-        lost.add(call.id);
+        lost.set(call.id, issueOfBranch(projectRoot));
         throw error;
       }
     },
-    onUnreadable: (id) => lost.add(id),
+    onUnreadable: (id) => lost.set(id, issueOfBranch(projectRoot)),
   });
 
   try {
@@ -129,17 +130,18 @@ export async function runHostSession(options: HostSessionOptions): Promise<HostS
     };
   } finally {
     await receiver.close();
-    if (lost.size > 0) {
-      noteGap(projectRoot, lost.size);
-    }
+    noteGaps(projectRoot, [...lost.values()]);
   }
 }
 
 /** Leave a note in the record that its total is too low. If that cannot be written either, the caller still knows. */
-function noteGap(projectRoot: string, missing: number): void {
+function noteGaps(projectRoot: string, issuesOfLost: readonly (string | undefined)[]): void {
   const now = new Date();
   try {
-    recordUsageGap(projectRoot, { missing, timestamp: now.toISOString(), ...issueIn(projectRoot) }, now);
+    for (const issueRef of new Set(issuesOfLost)) {
+      const missing = issuesOfLost.filter((each) => each === issueRef).length;
+      recordUsageGap(projectRoot, { missing, timestamp: now.toISOString(), ...(issueRef !== undefined ? { issueRef } : {}) }, now);
+    }
   } catch (error) {
     console.error(`session: could not note in the record that it is incomplete: ${messageOf(error)}`);
   }

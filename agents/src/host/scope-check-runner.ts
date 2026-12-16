@@ -96,7 +96,7 @@ import {
   type IdentityRegistry,
 } from './identity-registry.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
-import { maskSecrets, MAX_MASKED_LENGTH } from './mask-secrets.js';
+import { maskAndCut, MAX_MASKED_LENGTH } from './mask-secrets.js';
 import { isSymlink, realPathOf } from './real-path.js';
 import {
   changedPaths,
@@ -649,18 +649,13 @@ function readShellRecord(
   }
 }
 
-/** The shell command of a tool call, when its input has the usual shape. */
 /** The shell command of a call as the audit trail keeps it: secrets masked, and cut if it is very long. */
 function recordedCommandOf(toolInput: unknown): string | undefined {
   if (typeof toolInput !== 'object' || toolInput === null) {
     return undefined;
   }
   const command = (toolInput as { command?: unknown }).command;
-  if (typeof command !== 'string') {
-    return undefined;
-  }
-  const masked = maskSecrets(command.slice(0, MAX_MASKED_LENGTH));
-  return command.length <= MAX_MASKED_LENGTH ? masked : `${masked}… [${command.length} characters in all]`;
+  return typeof command === 'string' ? maskAndCut(command, MAX_MASKED_LENGTH) : undefined;
 }
 
 function logHookInput(invocation: ScopeCheckInvocation): void {

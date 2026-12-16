@@ -16,7 +16,7 @@
  * program is run against them exactly as a host's hook would run it.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { installHostLayer } from '../../src/host/install.js';
-import { runScopeCheck, stateDirectoryOf } from '../../src/host/scope-check-runner.js';
+import { runScopeCheck, STATE_DIR_VARIABLE, stateDirectoryOf } from '../../src/host/scope-check-runner.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
 
 /**
@@ -219,6 +219,8 @@ describe('#85 agent definitions', () => {
 
   it.each([
     ['the scope-check program', () => PROGRAMS.scopeCheckProgram],
+    ['a module it loads', () => join(dirname(PROGRAMS.scopeCheckProgram), '..', 'hooks')],
+    ['its dependencies', () => realpathSync(join(dirname(PROGRAMS.scopeCheckProgram), '..', '..', 'node_modules'))],
     ['the directory its records are kept in', () => stateDirectoryOf(process.env)],
   ])('refuses a project whose shell may write to %s, and writes nothing', (_what, reliedOn) => {
     const fresh = createHostProject();
@@ -238,7 +240,9 @@ describe('#85 agent definitions', () => {
     ['.sdlc', '.sdlc'],
     ['.saor/standards', '.saor/standards'],
     ['.gitignore', '.gitignore'],
-  ])('refuses to write through a link at %s, whether it leads outside the project or stays in it', (at, named) => {
+    ['.sdlc/audit', '.sdlc/audit'],
+    ['.claude/settings.local.json', '.claude/settings.local.json'],
+  ])('refuses a link at %s, whether it leads outside the project or stays in it', (at, named) => {
     for (const target of ['outside', 'inside', 'nowhere'] as const) {
       const fresh = createHostProject();
       const outside = createHostProject();
@@ -249,13 +253,49 @@ describe('#85 agent definitions', () => {
         symlinkSync(targets[target], fresh.pathOf(at));
         const before = readdirSync(fresh.root, { recursive: true });
 
-        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`through a symbolic link. Nothing was installed.\n  - ${named}\n`);
+        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`where an agent may be able to change it. Nothing was installed.\n  - ${named}\n`);
         expect(readdirSync(fresh.root, { recursive: true })).toEqual(before);
         expect(outside.git('status', '--porcelain')).toBe('');
       } finally {
         fresh.remove();
         outside.remove();
       }
+    }
+  });
+
+  it('refuses a link on the way to a standard it would keep', () => {
+    const fresh = createHostProject();
+    try {
+      installHostLayer({ ...PROGRAMS, projectRoot: fresh.root });
+      mkdirSync(fresh.pathOf('docs'), { recursive: true });
+      renameSync(fresh.pathOf('.saor'), fresh.pathOf('docs/saor'));
+      symlinkSync('docs/saor', fresh.pathOf('.saor'));
+
+      expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow('  - .saor\n');
+    } finally {
+      fresh.remove();
+    }
+  });
+
+  it('refuses a project that holds its programs or its state directory', () => {
+    const fresh = createHostProject();
+    const stateDirectory = process.env[STATE_DIR_VARIABLE];
+    try {
+      fresh.write('tools/dist/host/scope-check.js', '');
+      expect(() => installHostLayer({ projectRoot: fresh.root, scopeCheckProgram: fresh.pathOf('tools/dist/host/scope-check.js') })).toThrow(
+        `inside this project, where the shell can write to them. Nothing was installed.\n  - ${fresh.pathOf('tools')}`,
+      );
+
+      process.env[STATE_DIR_VARIABLE] = fresh.pathOf('.state');
+      expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`  - ${fresh.pathOf('.state')}\n`);
+      expect(existsSync(fresh.pathOf('.claude/agents'))).toBe(false);
+    } finally {
+      if (stateDirectory === undefined) {
+        delete process.env[STATE_DIR_VARIABLE];
+      } else {
+        process.env[STATE_DIR_VARIABLE] = stateDirectory;
+      }
+      fresh.remove();
     }
   });
 

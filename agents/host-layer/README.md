@@ -20,9 +20,9 @@ It writes, inside the project:
 | `.saor/standards/` | The standards the definitions point to. A file that already exists is left alone, so a project's own version wins. |
 | `.gitignore` | `.sdlc/` added if it is missing. |
 
-The install stops, names the setting and writes nothing if `.claude/settings.json` or `.claude/settings.local.json` already holds one that would switch the protection off: `disableAllHooks`, `sandbox.excludedCommands`, an `allowWrite` that reaches the scope check's own files, or a local override that turns the sandbox off. It does not look at your own `~/.claude/settings.json`.
+The install stops, names the setting and writes nothing if `.claude/settings.json` or `.claude/settings.local.json` already holds one that would switch the protection off: `disableAllHooks`, `sandbox.excludedCommands`, an `allowWrite` that reaches the scope check's own files (this package and its dependencies, or its state directory), an `env` entry that moves its state directory or copies its input, or a local override that turns the sandbox off. It does not look at your own `~/.claude/settings.json`.
 
-It also stops if a file it has to write is, or is reached through, a symbolic link. It names the link.
+It also stops if a file the layer writes or relies on is, or is reached through, a symbolic link, and names the link. And it stops if this package or the state directory is inside the project: the shell can write there.
 
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 

@@ -218,6 +218,15 @@ describe('formatSummary', () => {
     expect(summarizeAudit(events, record, { issueRef: '#88' }).reportsLost).toBe(0);
   });
 
+  it('tells of lost reports when there is no event to show, and when they name no issue', () => {
+    const lost: UsageRecord = { calls: [], gaps: [{ missing: 2, timestamp: '2026-12-14T12:00:00.000Z' }] };
+
+    expect(formatSummary(summarizeAudit([], lost))).toBe(
+      'No audit events.\nINCOMPLETE, the figures above are too low: reports of token use that could not be kept: 2\n',
+    );
+    expect(summarizeAudit([], lost, { issueRef: '#87' }).reportsLost).toBe(2);
+  });
+
   it('does not call a run unrecorded because its calls went to another issue', () => {
     const summary = summarizeAudit(
       [event('coder', 'agent.completed', 'success')],

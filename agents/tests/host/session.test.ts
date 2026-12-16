@@ -185,6 +185,20 @@ describe('runHostSession', () => {
     expect(readUsage(project.root).gaps).toHaveLength(1);
   });
 
+  it('notes what was lost under the issue checked out at the time', async () => {
+    const result = await run(
+      `import { execFileSync } from 'node:child_process';
+       ${send(modelCallSpan({ spanId: 'a1' }))}
+       await send('{ broken');
+       execFileSync('git', ['checkout', '-q', '-b', '99/next-task']);
+       await send('{ broken');
+       await send('{ broken');`,
+    );
+
+    expect(result.reportsLost).toBe(3);
+    expect(readUsage(project.root).gaps.map((gap) => [gap.issueRef, gap.missing])).toEqual([['#86', 1], ['#99', 2]]);
+  });
+
   it('counts nothing as lost when a call is written on the second try', async () => {
     const batch = send(modelCallSpan({ spanId: 'a1' }));
     project.write('.sdlc/audit/usage', 'in the way');

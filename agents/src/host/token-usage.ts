@@ -63,7 +63,7 @@ export interface UsageGap {
   /** How many reports were lost. Each may have held several calls, so this is a minimum. */
   readonly missing: number;
   readonly timestamp: string;
-  /** The issue named by the branch checked out when the session ended. */
+  /** The issue named by the branch checked out when they were lost. Absent when it named none. */
   readonly issueRef?: string;
 }
 
