@@ -29,7 +29,7 @@ export const HOST_LOCAL_SETTINGS_PATH = '.claude/settings.local.json';
 export interface ConflictContext {
   readonly projectRoot: string;
   /**
-   * Absolute paths outside the project that the scope check relies on. No
+   * Absolute paths outside the project that the scope check and the audit hook rely on. No
    * sandbox rule denies the shell writes to them, so nothing may allow it.
    */
   readonly reliedOnPaths: readonly string[];
@@ -61,7 +61,7 @@ export function findConflictingSettings(
     const allowed = spellingsOf(resolveSandboxPath(entry, context.projectRoot));
     const reliedOn = context.reliedOnPaths.flatMap(spellingsOf);
     if (allowed.some((one) => reliedOn.some((path) => contains(one, path) || contains(path, one)))) {
-      report('sandbox.filesystem.allowWrite', `lets the shell write to files the scope check relies on ("${entry}")`);
+      report('sandbox.filesystem.allowWrite', `lets the shell write to files the scope check or the audit hook relies on ("${entry}")`);
     }
   }
 

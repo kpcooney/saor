@@ -15,7 +15,7 @@ It writes, inside the project:
 | Path | What |
 |---|---|
 | `.claude/agents/*.md` | The four definitions, filled in. |
-| `.claude/settings.json` | The scope-check hooks, the sandbox settings and the read-deny rules, merged into what is there. |
+| `.claude/settings.json` | The scope-check hooks, the audit hooks, the sandbox settings and the read-deny rules, merged into what is there. |
 | `.sdlc/identities.json` | The identity registry: each agent's file, tool and branch scope. This, not the definition, is what the scope check enforces. |
 | `.saor/standards/` | The standards the definitions point to. A file that already exists is left alone, so a project's own version wins. |
 | `.gitignore` | `.sdlc/` added if it is missing. |
@@ -26,4 +26,12 @@ It also stops if a file the layer writes or relies on is, or is reached through,
 
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 
-A session has to be started as the coordinator for it to have an identity: `claude --agent coordinator`. A session started any other way is denied every tool call by the scope check.
+Start a session with the launcher, from `agents/`. Anything after the project root is passed to `claude`:
+
+```
+node dist/host/session.js <project-root>
+```
+
+It starts Claude Code as the coordinator and records what each agent's model calls used, for as long as the session lasts ([ADR-015](../../docs/adr/015-token-totals-per-agent-on-a-host.md)). It does not accept `--settings`, which it uses itself. `claude --agent coordinator` also works and is checked and audited the same, but its token use is not recorded. A session started as no agent, or another one, is denied every tool call by the scope check.
+
+`node dist/host/audit-report.js <project-root>` then says what each agent did and used.

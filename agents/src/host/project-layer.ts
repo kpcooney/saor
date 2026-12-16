@@ -130,6 +130,8 @@ export interface ProjectLayerOptions {
   readonly branches: readonly string[];
   /** Absolute path of the built scope-check program a hook runs. */
   readonly scopeCheckProgram: string;
+  /** Absolute path of the built audit-hook program a hook runs. */
+  readonly auditHookProgram: string;
 }
 
 /** The lanes used when a project names none. */
@@ -183,9 +185,17 @@ interface HookEntry {
   readonly hooks: readonly { readonly type: 'command'; readonly command: string; readonly timeout: number }[];
 }
 
+/** The host events the layer runs a program on. */
+export type HostHookEvent =
+  | 'PreToolUse'
+  | 'PostToolUse'
+  | 'PostToolUseFailure'
+  | 'SubagentStop'
+  | 'Stop';
+
 /** The part of a host settings file the layer owns. */
 export interface HostLayerSettings {
-  readonly hooks: Readonly<Record<'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure', readonly HookEntry[]>>;
+  readonly hooks: Readonly<Record<HostHookEvent, readonly HookEntry[]>>;
   readonly sandbox: HostSandboxSettings;
   readonly permissions: { readonly deny: readonly string[] };
 }
@@ -214,6 +224,8 @@ const HOOK_TIMEOUT_SECONDS = 30;
  *   - the scope check before every tool call, blocking the call when the
  *     check cannot be started, and after every shell command whether it
  *     succeeded or failed;
+ *   - the audit hook (./audit-hook-runner.ts) around every tool call, and when
+ *     an agent stops;
  *   - the sandbox settings of ./sandbox-settings.ts;
  *   - a read-deny rule for every protected path, which keeps those files out
  *     of a directory sweep the scope check would not see file by file.
@@ -225,11 +237,16 @@ export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettin
     hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS }],
   });
 
+  const audit = `node ${shellQuote(options.auditHookProgram)}`;
+  const stopped = [hook(`${audit} agent-stopped`, '')];
+
   return {
     hooks: {
-      PreToolUse: [hook(`${program} pre-tool || ${BLOCK_WHEN_CHECK_CANNOT_RUN}`, '*')],
-      PostToolUse: [hook(`${program} post-shell`, 'Bash')],
-      PostToolUseFailure: [hook(`${program} post-shell`, 'Bash')],
+      PreToolUse: [hook(`${program} pre-tool || ${BLOCK_WHEN_CHECK_CANNOT_RUN}`, '*'), hook(`${audit} tool-invoked`, '*')],
+      PostToolUse: [hook(`${program} post-shell`, 'Bash'), hook(`${audit} tool-completed`, '*')],
+      PostToolUseFailure: [hook(`${program} post-shell`, 'Bash'), hook(`${audit} tool-completed`, '*')],
+      SubagentStop: stopped,
+      Stop: stopped,
     },
     sandbox: hostSandboxSettings(options.projectRoot),
     permissions: { deny: PROTECTED_PROJECT_GLOBS.map((glob) => `Read(./${glob})`) },

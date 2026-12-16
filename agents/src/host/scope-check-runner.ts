@@ -96,6 +96,7 @@ import {
   type IdentityRegistry,
 } from './identity-registry.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
+import { maskAndCut, MAX_MASKED_LENGTH } from './mask-secrets.js';
 import { isSymlink, realPathOf } from './real-path.js';
 import {
   changedPaths,
@@ -355,7 +356,7 @@ async function postShell(context: CheckContext): Promise<ScopeCheckOutcome> {
     return NO_OPINION;
   }
   const paths = [...outside].sort();
-  const command = commandOf(call.toolInput);
+  const command = recordedCommandOf(call.toolInput);
 
   return reportShellFinding(context, registry, identity, {
     action: `${SHELL_TOOL} changed ${paths.length} file${paths.length === 1 ? '' : 's'} outside agent scope`,
@@ -388,7 +389,7 @@ async function reportUnchecked(context: CheckContext, why: string): Promise<Scop
     registry === undefined || call.agentType === undefined
       ? undefined
       : registry.identityOf(call.agentType, context.now());
-  const command = commandOf(call.toolInput);
+  const command = recordedCommandOf(call.toolInput);
 
   return reportShellFinding(context, registry, identity, {
     action: `${SHELL_TOOL} command could not be checked for changes outside agent scope`,
@@ -648,13 +649,13 @@ function readShellRecord(
   }
 }
 
-/** The shell command of a tool call, when its input has the usual shape. */
-function commandOf(toolInput: unknown): string | undefined {
+/** The shell command of a call as the audit trail keeps it: secrets masked, and cut if it is very long. */
+function recordedCommandOf(toolInput: unknown): string | undefined {
   if (typeof toolInput !== 'object' || toolInput === null) {
     return undefined;
   }
   const command = (toolInput as { command?: unknown }).command;
-  return typeof command === 'string' ? command : undefined;
+  return typeof command === 'string' ? maskAndCut(command, MAX_MASKED_LENGTH) : undefined;
 }
 
 function logHookInput(invocation: ScopeCheckInvocation): void {

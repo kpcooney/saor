@@ -97,6 +97,7 @@ describe('findConflictingSettings', () => {
         lanes: DEFAULT_LANES,
         branches: DEFAULT_BRANCHES,
         scopeCheckProgram: '/tools/saor/dist/host/scope-check.js',
+        auditHookProgram: '/tools/saor/dist/host/audit-hook.js',
       }),
     );
 

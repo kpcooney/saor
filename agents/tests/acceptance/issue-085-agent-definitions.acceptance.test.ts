@@ -28,12 +28,13 @@ import { runScopeCheck, STATE_DIR_VARIABLE, stateDirectoryOf } from '../../src/h
 import { createHostProject, type HostProject } from '../support/host-project.js';
 
 /**
- * The program the installed hooks name. The installer refuses one that is not
+ * The programs the installed hooks name. The installer refuses one that is not
  * there; these tests never run the hook command, so any file that exists
  * serves, and the suite does not depend on a build.
  */
 const PROGRAMS = {
   scopeCheckProgram: join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'host', 'scope-check.ts'),
+  auditHookProgram: join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'host', 'audit-hook.ts'),
 };
 
 /** A registry from before the install: one agent, allowed everything. */
@@ -213,7 +214,7 @@ describe('#85 agent definitions', () => {
     expect(project.read('.saor/standards/coding-standards/code-clarity.md')).toBe('# Ours\n');
     expect(result.kept).toContain('.saor/standards/coding-standards/code-clarity.md');
     const hooks = (JSON.parse(project.read('.claude/settings.json')) as { hooks: { PreToolUse: unknown[] } }).hooks;
-    expect(hooks.PreToolUse).toHaveLength(1);
+    expect(hooks.PreToolUse).toHaveLength(2);
   });
 
   it.each([

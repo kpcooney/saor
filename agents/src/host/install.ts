@@ -34,7 +34,6 @@ import { fileURLToPath } from 'node:url';
 
 import { contains, findConflictingSettings, HOST_LOCAL_SETTINGS_PATH } from './conflicting-settings.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry } from './identity-registry.js';
-import { AUDIT_DIRECTORY } from './jsonl-audit-logger.js';
 import {
   buildHostRegistry,
   buildHostSettings,
@@ -51,6 +50,7 @@ import {
 } from './project-layer.js';
 import { isStartedProgram, linkOnTheWayTo, realPathOf } from './real-path.js';
 import { stateDirectoryOf } from './scope-check-runner.js';
+import { USAGE_DIRECTORY } from './token-usage.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -60,9 +60,11 @@ const TEMPLATES_DIRECTORY = join(HERE, '..', '..', 'host-layer', 'agents');
 const SYSTEM_STANDARDS_DIRECTORY = join(HERE, '..', '..', '..', 'standards');
 /** The built scope-check program the hooks run. */
 const BUILT_SCOPE_CHECK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'scope-check.js');
+/** The built audit-hook program the hooks run. */
+const BUILT_AUDIT_HOOK_PROGRAM = join(HERE, '..', '..', 'dist', 'host', 'audit-hook.js');
 
 /** Files the layer relies on that an install does not write, relative to the project root. */
-const PATHS_KEPT_FROM_AGENTS: readonly string[] = [HOST_LOCAL_SETTINGS_PATH, AUDIT_DIRECTORY];
+const PATHS_KEPT_FROM_AGENTS: readonly string[] = [HOST_LOCAL_SETTINGS_PATH, USAGE_DIRECTORY];
 
 /** What to install, and where. */
 export interface InstallOptions {
@@ -72,10 +74,13 @@ export interface InstallOptions {
   readonly branches?: readonly string[];
   /** Overrides the path of the scope-check program. Defaults to this package's build. */
   readonly scopeCheckProgram?: string;
+  /** Overrides the path of the audit-hook program. Defaults to this package's build. */
+  readonly auditHookProgram?: string;
 }
 
-/** What an install did, as project-relative paths. */
+/** What an install did. Paths other than the root are project-relative. */
 export interface InstallResult {
+  readonly projectRoot: string;
   readonly written: readonly string[];
   /** Standards files that were already there and were left alone. */
   readonly kept: readonly string[];
@@ -95,11 +100,14 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     lanes: { ...DEFAULT_LANES, ...options.lanes },
     branches: options.branches ?? DEFAULT_BRANCHES,
     scopeCheckProgram: options.scopeCheckProgram ?? BUILT_SCOPE_CHECK_PROGRAM,
+    auditHookProgram: options.auditHookProgram ?? BUILT_AUDIT_HOOK_PROGRAM,
   };
 
-  if (!existsSync(layer.scopeCheckProgram)) {
-    // Hooks that name a program that is not there block every tool call.
-    throw new Error(`the scope-check program is not built: ${layer.scopeCheckProgram} (run "npm run build" in agents/)`);
+  for (const [what, program] of [['scope-check', layer.scopeCheckProgram], ['audit-hook', layer.auditHookProgram]] as const) {
+    if (!existsSync(program)) {
+      // A missing scope check blocks every tool call; a missing audit hook leaves no trail.
+      throw new Error(`the ${what} program is not built: ${program} (run "npm run build" in agents/)`);
+    }
   }
 
   // Before the settings are read: a link could lead to something that is not a file.
@@ -148,7 +156,7 @@ export function installHostLayer(options: InstallOptions): InstallResult {
   if (ignoreLayerState(projectRoot)) {
     written.push('.gitignore');
   }
-  return { written, kept };
+  return { projectRoot, written, kept };
 }
 
 /** Throw, naming every one, if a symbolic link is on the way to a file the layer writes or relies on. */
@@ -172,13 +180,13 @@ function refuseConflictingSettings(
 ): void {
   const context = {
     projectRoot: layer.projectRoot,
-    reliedOnPaths: [resolve(stateDirectoryOf(process.env)), ...packageOf(layer.scopeCheckProgram)],
+    reliedOnPaths: [resolve(stateDirectoryOf(process.env)), ...new Set([...packageOf(layer.scopeCheckProgram), ...packageOf(layer.auditHookProgram)])],
   };
   const insideProject = context.reliedOnPaths.filter((path) => contains(layer.projectRoot, realPathOf(path)));
   if (insideProject.length > 0) {
     throw new Error(
       [
-        "the scope check's own files are inside this project, where the shell can write to them. Nothing was installed.",
+        "the layer's own files are inside this project, where the shell can write to them. Nothing was installed.",
         ...insideProject.map((path) => `  - ${path}`),
         'Keep the programs and the state directory somewhere else and install again.',
       ].join('\n'),
@@ -291,7 +299,7 @@ function main(): void {
     for (const path of result.kept) {
       console.log(`kept   ${path}`);
     }
-    console.log('\nStart a session in the project as the coordinator: claude --agent coordinator');
+    console.log(`\nStart a session as the coordinator: node ${join(HERE, 'session.js')} ${result.projectRoot}`);
   } catch (error) {
     console.error(`install: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
