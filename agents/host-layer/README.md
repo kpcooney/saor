@@ -28,7 +28,9 @@ It also stops if a file the layer writes or relies on is, or is reached through,
 
 Every shell command an agent runs is in the host's sandbox. It can write to the project and to temporary directories. It reaches an internet address only if you approve it, or if the host does so for you: in `bypassPermissions` mode the host approves every one, so do not use that mode to keep agents offline. On macOS the installer also allows what ordinary build tools need and the host refuses by default: local ports, Unix sockets in two temporary directories, file-change events, and the per-user temporary directory. Linux and Windows have not been tried.
 
-**What that costs.** The host has one switch for all local ports. A command can therefore reach anything listening on this machine, including a program running outside the sandbox that would act on its behalf, such as a development server or a build daemon you started. It can also write to other programs' temporary files. To refuse local ports in a project, set `sandbox.network.allowLocalBinding` to `false` in its `.claude/settings.json`; the installer keeps that.
+**What that costs.** The host has one switch for all local ports. A command can therefore reach anything listening on this machine, including a program running outside the sandbox that would act on its behalf, such as a development server or a build daemon you started. That includes the launcher's own token recorder, so a command could send it false figures: they are a measurement, not proof. It can also write to other programs' temporary files, except the one macOS looks up developer tools in. To refuse local ports in a project, set `sandbox.network.allowLocalBinding` to `false` in its `.claude/settings.json`; the installer keeps that.
+
+Installing again only adds access. If a later version opens less, remove the old entries under `sandbox` yourself.
 
 **What works as installed**: Node tools, with the project's packages already installed.
 

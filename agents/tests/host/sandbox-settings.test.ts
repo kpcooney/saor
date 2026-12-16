@@ -22,7 +22,7 @@ describe('host sandbox settings', () => {
   });
 
   it('denies the shell the registry, the audit trail, the host settings, the agent definitions and the standards', () => {
-    const denied = hostSandboxSettings('/project').filesystem.denyWrite;
+    const denied = hostSandboxSettings('/project', null).filesystem.denyWrite;
 
     expect(denied).toEqual([
       '/project/.sdlc',
@@ -41,7 +41,7 @@ describe('host sandbox settings', () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       filesystem: {
-        denyWrite: SHELL_WRITE_DENIED_PATHS.map((path) => `/project/${path}`),
+        denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => `/project/${path}`), '/private/var/folders/ab/T/xcrun_db'],
         allowWrite: ['/private/var/folders/ab/T', '/private/tmp/tsx-501'],
       },
       network: {

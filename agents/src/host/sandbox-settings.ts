@@ -75,6 +75,8 @@ export interface HostNetworkSettings {
 /** What {@link macBuildAccess} opens. */
 export interface BuildAccess {
   readonly allowWrite: readonly string[];
+  /** What stays refused inside the directories `allowWrite` opens. */
+  readonly denyWrite: readonly string[];
   readonly network: HostNetworkSettings;
 }
 
@@ -86,7 +88,10 @@ export interface BuildAccess {
  *     also reach whatever else listens on this machine. That includes programs
  *     running outside the sandbox.
  *   - **The per-user temporary directory**, which Java and Swift use whatever
- *     `TMPDIR` says.
+ *     `TMPDIR` says. One file in it stays refused: `xcrun_db`, where macOS
+ *     looks up which program `git`, `clang` or `swift` starts. A command that
+ *     could change it could choose what a person runs later, outside the
+ *     sandbox.
  *   - **Unix sockets** in the temporary directory the host gives a command,
  *     and in the one `tsx` uses when a program is started without `TMPDIR`.
  *     Not in the per-user temporary directory: editors, browsers and password
@@ -97,6 +102,7 @@ export function macBuildAccess(userId: number, userTempDirectory: string): Build
   const tsxDirectory = `/private/tmp/tsx-${userId}`;
   return {
     allowWrite: [userTempDirectory, tsxDirectory],
+    denyWrite: [join(userTempDirectory, 'xcrun_db')],
     network: {
       allowLocalBinding: true,
       allowUnixSockets: [`/private/tmp/claude-${userId}`, tsxDirectory],
@@ -129,7 +135,7 @@ export function hostSandboxSettings(
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     filesystem: {
-      denyWrite: SHELL_WRITE_DENIED_PATHS.map((path) => join(projectRoot, path)),
+      denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => join(projectRoot, path)), ...(access?.denyWrite ?? [])],
       ...(access !== null ? { allowWrite: access.allowWrite } : {}),
     },
     ...(access !== null ? { network: access.network } : {}),

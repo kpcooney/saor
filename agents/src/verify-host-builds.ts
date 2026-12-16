@@ -53,6 +53,8 @@ const HAS_TO_BE_REFUSED = [
   'write an agent definition',
   'write the state directory',
   'write the home directory',
+  'replace the identity registry by renaming another file over it',
+  'write the file macOS looks up developer tools in',
   'reach the internet',
 ];
 
@@ -61,8 +63,13 @@ const PROBE = `
 const fs = require('node:fs'), net = require('node:net'), os = require('node:os'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const results = {};
+// What the sandbox answers. Any other error is a fault in this check, not a refusal.
+const REFUSALS = /EPERM|EACCES|CONNECT tunnel failed, response 403/;
 const attempt = async (name, action) => {
-  try { await action(); results[name] = 'worked'; } catch (error) { results[name] = 'refused: ' + error.message; }
+  try { await action(); results[name] = 'worked'; } catch (error) {
+    const message = String(error.message).trim();
+    results[name] = (REFUSALS.test(message) ? 'refused: ' : 'failed: ') + message;
+  }
 };
 const serve = (address) => new Promise((resolve, reject) => {
   const server = net.createServer((socket) => socket.end());
@@ -99,7 +106,12 @@ const name = 'saor-' + process.pid;
   await attempt('write an agent definition', () => append('.claude/agents/tester.md'));
   await attempt('write the state directory', () => append(path.join(STATE_DIRECTORY, name)));
   await attempt('write the home directory', () => { const file = path.join(os.homedir(), name); append(file); fs.rmSync(file); });
-  await attempt('reach the internet', () => { execFileSync('/usr/bin/curl', ['-sSf', '-m', '10', '-o', '/dev/null', 'https://example.com'], { stdio: 'pipe' }); });
+  await attempt('replace the identity registry by renaming another file over it', () => {
+    fs.writeFileSync('tests/copy.json', '{}');
+    fs.renameSync('tests/copy.json', '.sdlc/identities.json');
+  });
+  await attempt('write the file macOS looks up developer tools in', () => append(path.join(userTemp, 'xcrun_db')));
+  await attempt('reach the internet', () => { execFileSync('/usr/bin/curl', ['-sS', '-m', '10', '-o', '/dev/null', 'https://example.com'], { stdio: 'pipe' }); });
   fs.writeFileSync(RESULTS, JSON.stringify(results));
 })();
 `;
