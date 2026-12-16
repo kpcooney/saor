@@ -62,6 +62,8 @@ Working material that is neither a permanent document nor a message: design note
 - **Where**: `.staging/<issue-number>/` at the project root, for example `.staging/88/`. One directory per task.
 - **Not committed**: `.staging/` is git-ignored.
 - **Who writes**: every specialist may write there. The coordinator reads it.
-- **Before the task closes**: anything that should outlive the task is promoted, by a specialist, to where permanent things live — a decision to an ADR, follow-up work to an issue. Then the directory is cleared.
+- **Before the task closes**, anything that should outlive it is promoted. Then the directory is cleared.
+  - **A decision** goes into an ADR, written by a specialist.
+  - **Follow-up work** is listed by the coordinator in its final message, each item with a title, a reason and a pointer. The person it works for decides which become issues. Agents do not file them.
 
 The staging directory is not memory. Nothing in it is expected to exist after the task.

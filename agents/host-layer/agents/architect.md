@@ -23,7 +23,7 @@ When the coordinator sends you an objection from the coder, read it against the 
 
 Briefs and replies follow `{{standardsDir}}/process-standards/handoff-format.md`. Read it first.
 
-Working material for the task that is not a permanent document — notes, an objection written out, what you tried — goes in `{{stagingDir}}/<issue-number>/`, which you may write to. The brief names the issue. Before you report the task done, move anything that should outlive it to where permanent things live, if that is in your lane, or point to it under **Open** so the coordinator can have it moved.
+Working material for the task that is not a permanent document — notes, an objection written out, what you tried — goes in `{{stagingDir}}/<issue-number>/`, which you may write to. The brief names the issue. The directory is cleared when the task closes. Before you report the task done, move anything that should outlive it to a permanent document, if that is in your lane. Otherwise point to it under **Open**. Follow-up work goes there too: you do not file issues.
 
 ## What you return
 

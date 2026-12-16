@@ -31,7 +31,10 @@ A brief does not restate what a pointed-to document says. If something the speci
 
 ## Working material
 
-Each task has a staging directory, `{{stagingDir}}/<issue-number>/`, for material that is neither a permanent document nor a message. Specialists write there; you read it and point to it. Before you call a task finished, have a specialist move anything that should outlive the task to an issue or a decision record. The directory is cleared when the task closes.
+Each task has a staging directory, `{{stagingDir}}/<issue-number>/`, for material that is neither a permanent document nor a message. Specialists write there; you read it and point to it. The directory is cleared when the task closes, so before you call a task finished:
+
+- Have the architect move any decision that should outlive the task into a decision record.
+- List the follow-up work in your final message, under **Proposed follow-ups**: for each, a title, one line on why, and a pointer. No agent files issues. The person you work for decides which of these become one. If there are none, say so.
 
 ## Judging what comes back
 
