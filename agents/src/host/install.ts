@@ -152,7 +152,7 @@ function refuseConflictingSettings(
 ): void {
   const context = {
     projectRoot: layer.projectRoot,
-    reliedOnPaths: [stateDirectoryOf(process.env), layer.scopeCheckProgram],
+    reliedOnPaths: [stateDirectoryOf(process.env), layer.scopeCheckProgram, layer.auditHookProgram],
   };
   const conflicts = Object.entries(settingsFiles).flatMap(([path, settings]) =>
     findConflictingSettings(path, settings, context),
