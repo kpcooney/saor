@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { installHostLayer } from '../../src/host/install.js';
-import { runScopeCheck } from '../../src/host/scope-check-runner.js';
+import { runScopeCheck, stateDirectoryOf } from '../../src/host/scope-check-runner.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
 
 /**
@@ -214,6 +214,21 @@ describe('#85 agent definitions', () => {
     expect(result.kept).toContain('.saor/standards/coding-standards/code-clarity.md');
     const hooks = (JSON.parse(project.read('.claude/settings.json')) as { hooks: { PreToolUse: unknown[] } }).hooks;
     expect(hooks.PreToolUse).toHaveLength(1);
+  });
+
+  it.each([
+    ['the scope-check program', () => PROGRAMS.scopeCheckProgram],
+    ['the directory its records are kept in', () => stateDirectoryOf(process.env)],
+  ])('refuses a project whose shell may write to %s, and writes nothing', (_what, reliedOn) => {
+    const fresh = createHostProject();
+    try {
+      fresh.write('.claude/settings.json', JSON.stringify({ sandbox: { filesystem: { allowWrite: [reliedOn()] } } }));
+
+      expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`("${reliedOn()}")`);
+      expect(existsSync(fresh.pathOf('.claude/agents'))).toBe(false);
+    } finally {
+      fresh.remove();
+    }
   });
 
   it.each([
