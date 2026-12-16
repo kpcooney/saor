@@ -24,4 +24,12 @@ The install stops, names the setting and writes nothing if `.claude/settings.jso
 
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 
-A session has to be started as the coordinator for it to have an identity: `claude --agent coordinator`. A session started any other way is denied every tool call by the scope check.
+Start a session with the launcher, from `agents/`. Anything after the project root is passed to `claude`:
+
+```
+node dist/host/session.js <project-root>
+```
+
+It starts Claude Code as the coordinator and records what each agent's model calls used, for as long as the session lasts ([ADR-015](../../docs/adr/015-token-totals-per-agent-on-a-host.md)). `claude --agent coordinator` also works and is checked and audited the same, but its token use is not recorded. A session started as no agent, or another one, is denied every tool call by the scope check.
+
+`node dist/host/audit-report.js <project-root>` then says what each agent did and used.

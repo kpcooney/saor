@@ -2,8 +2,8 @@
  * agents/src/host/audit-hook-runner.ts
  *
  * The audit hook for a host harness (issue #87, ADR-014): what a host runs so
- * that the audit trail can say which agent did what, and what it cost,
- * without anyone reading a transcript.
+ * that the audit trail can say which agent did what without anyone reading a
+ * transcript. What each agent cost is recorded beside it by ./session.ts.
  *
  * It is a separate program from the scope check (./scope-check-runner.ts) on
  * purpose. The scope check decides and must fail closed. This one only
@@ -17,9 +17,9 @@
  *   - `tool-completed` — PostToolUse and PostToolUseFailure. Writes
  *     `tool.completed`, joined to its `tool.invoked` on the tool-use id
  *     (ADR-006).
- *   - `usage`          — SubagentStop, Stop and SessionEnd. Writes
- *     `agent.completed` with the agent's token totals so far, read from the
- *     host's transcript (./token-usage.ts).
+ *   - `agent-stopped`  — SubagentStop and Stop. Writes `agent.completed`. It
+ *     is the only event of a run that called no tool, so it is what ties that
+ *     run's token use to its agent (./token-usage.ts).
  *
  * What an event carries beyond the standalone application's:
  *
@@ -29,17 +29,7 @@
  *     whether it was read or written. This is how "which staging files did
  *     each agent read and write" is answered (./audit-report.ts).
  *   - `issueRef`: the issue the checked-out branch names (`87/…` → `#87`),
- *     which is the task the totals are kept per.
- *
- * A `usage` event is cumulative for one run of one agent, and a main session
- * writes one at the end of every turn. A reader takes the last one for each
- * session and host agent id; ./audit-report.ts does.
- *
- * A host fires SubagentStop before it has written the sub-agent's last reply
- * to the transcript (observed on 2.1.159: the totals at that moment were a
- * quarter short). So each time the main session stops, the totals of every
- * sub-agent it ran are read and written again. The figure from SubagentStop
- * is what remains if the session never reaches a stop of its own.
+ *     which is the task the event belongs to.
  *
  * Long strings in a tool's input (a file's content) are cut short: the trail
  * records what was done, and the file itself holds what was written.
@@ -55,16 +45,14 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 
 import { z } from 'zod/v4';
 
-import { readBranchState } from '../git/branch-state.js';
-import { readTextFileOrUndefined } from '../git/system-git.js';
 import type { AuditEvent, AuditResult } from '../hooks/audit-logger.js';
 
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
+import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
-import { listSubAgentRuns, subAgentTranscriptPath, sumTranscriptUsage } from './token-usage.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
-export const AUDIT_HOOK_MODES = ['tool-invoked', 'tool-completed', 'usage'] as const;
+export const AUDIT_HOOK_MODES = ['tool-invoked', 'tool-completed', 'agent-stopped'] as const;
 export type AuditHookMode = (typeof AUDIT_HOOK_MODES)[number];
 
 /** The exit code for "could not record". A host reports it and carries on. */
@@ -104,8 +92,6 @@ const hookInputSchema = z.object({
   hook_event_name: z.string(),
   session_id: z.string(),
   cwd: z.string(),
-  transcript_path: z.string().optional(),
-  agent_transcript_path: z.string().optional(),
   agent_type: z.string().optional(),
   agent_id: z.string().optional(),
   tool_name: z.string().optional(),
@@ -129,11 +115,8 @@ export async function runAuditHook(invocation: AuditHookInvocation): Promise<Aud
     const now = invocation.now ?? (() => new Date());
     const generateEventId = invocation.generateEventId ?? randomUUID;
     const context = { projectRoot, registry: readRegistry(projectRoot), timestamp: now().toISOString() };
-    const inputs = mode === 'usage' ? [input, ...subAgentStopsOf(input)] : [input];
     const logger = createJsonlAuditLogger(join(projectRoot, AUDIT_DIRECTORY), now);
-    for (const each of inputs) {
-      await logger.log(buildEvent(mode as AuditHookMode, each, { ...context, eventId: generateEventId() }));
-    }
+    await logger.log(buildEvent(mode as AuditHookMode, input, { ...context, eventId: generateEventId() }));
     return { exitCode: 0, stderr: '' };
   } catch (error) {
     return notRecorded(error instanceof Error ? error.message : String(error));
@@ -161,28 +144,15 @@ function readRegistry(projectRoot: string): IdentityRegistry | undefined {
   }
 }
 
-/**
- * When the main session stops: one more input per sub-agent it ran, shaped as
- * the host's own SubagentStop, so each sub-agent's totals are read again now
- * that its transcript is complete. Empty for a sub-agent's own stop.
- */
-function subAgentStopsOf(input: HookInput): HookInput[] {
-  if (input.agent_id !== undefined || input.transcript_path === undefined) {
-    return [];
-  }
-  return listSubAgentRuns(input.transcript_path, input.session_id).map((run) => ({
-    hook_event_name: input.hook_event_name,
-    session_id: input.session_id,
-    cwd: input.cwd,
-    agent_type: run.agentType,
-    agent_id: run.agentId,
-    agent_transcript_path: run.transcriptPath,
-  }));
-}
-
 function buildEvent(mode: AuditHookMode, input: HookInput, context: EventContext): AuditEvent {
-  if (mode === 'usage') {
-    return buildUsageEvent(input, context);
+  if (mode === 'agent-stopped') {
+    return {
+      ...eventBase(input, context),
+      eventType: 'agent.completed',
+      action: `Stopped at ${input.hook_event_name}`,
+      details: { hostEvent: input.hook_event_name, ...hostDetails(input) },
+      result: 'success',
+    };
   }
   if (input.tool_name === undefined) {
     throw new Error(`a ${input.hook_event_name} input with no tool_name`);
@@ -235,13 +205,6 @@ function hostDetails(input: HookInput): Record<string, unknown> {
     ...(input.agent_id !== undefined ? { hostAgentId: input.agent_id } : {}),
     ...(input.agent_type !== undefined ? { hostAgentType: input.agent_type } : {}),
   };
-}
-
-/** `#87` for a branch named `87/audit-hook`; `undefined` for any other. */
-function issueOfBranch(projectRoot: string): string | undefined {
-  const branch = readBranchState(projectRoot, readTextFileOrUndefined);
-  const issue = branch.kind === 'branch' ? /^(\d+)\//.exec(branch.name)?.[1] : undefined;
-  return issue !== undefined ? `#${issue}` : undefined;
 }
 
 /** The file a file tool names, relative to the project, and what the tool does to it. */
@@ -305,34 +268,4 @@ function cut(text: string): string {
   return text.length <= MAX_PARAMETER_LENGTH
     ? text
     : `${text.slice(0, MAX_PARAMETER_LENGTH)}… [${text.length} characters in all]`;
-}
-
-/**
- * The token totals of the agent that just stopped. For a sub-agent the host's
- * own path to its transcript is used when it sends one, and the observed
- * layout otherwise. When no transcript can be read the event says so and
- * carries no totals: an absent number, not a zero.
- */
-function buildUsageEvent(input: HookInput, context: EventContext): AuditEvent {
-  const transcriptPath =
-    input.agent_id === undefined
-      ? input.transcript_path
-      : (input.agent_transcript_path ??
-        (input.transcript_path !== undefined
-          ? subAgentTranscriptPath(input.transcript_path, input.session_id, input.agent_id)
-          : undefined));
-  const transcript = transcriptPath === undefined ? undefined : readTextFileOrUndefined(transcriptPath);
-
-  return {
-    ...eventBase(input, context),
-    eventType: 'agent.completed',
-    action: `Token use at ${input.hook_event_name}`,
-    details: {
-      hostEvent: input.hook_event_name,
-      ...(transcript !== undefined ? { tokens: sumTranscriptUsage(transcript) } : { tokensUnavailable: 'no transcript could be read' }),
-      ...hostDetails(input),
-    },
-    result: transcript !== undefined ? 'success' : 'failure',
-    ...(transcript === undefined ? { reason: 'No transcript could be read, so no token totals were recorded' } : {}),
-  };
 }

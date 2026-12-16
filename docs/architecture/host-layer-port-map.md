@@ -80,7 +80,7 @@ Decided on 2026-11-29 in review of this map. Each applies to the first test only
 
 **2. Token totals per agent.** Hooks are not given a sub-agent's total. The documented sources are usage metrics, which label every custom sub-agent the same, and usage events and traces, which carry the agent's id but need a collector. *Decided:* settle it in issue #87 with a short spike. The fallback that still answers ADR-014's fourth question is a session total for the multi-agent run against a session total for the single-session run, without a per-agent breakdown.
 
-*Settled in issue #87:* the totals are read from the transcripts the host keeps on disk, one per agent, which gives a per-agent figure. That layout is observed, not documented. [ADR-015](../adr/015-token-totals-per-agent-on-a-host.md) records the choice and the rules that contain its weakness.
+*Settled in issue #87 ([ADR-015](../adr/015-token-totals-per-agent-on-a-host.md)):* per-agent totals from the host's traces, taken by a receiver that a session launcher starts and stops with the session.
 
 **3. Memory and `resolve_ref` in the first test.** Neither has a backend outside Rust. The first test hands context over through repository documents and the staging directory, both of which agents read as plain files. *Decided:* leave both out of the first test and use files. Briefs point to paths. Standards are referenced by path, with an agent's own standards listed in its definition. This means the first test needs no MCP servers. Both tools can be added beside a host later as stdio MCP servers, which is the host's supported way to add tools; the handlers already exist and the choice left is the backend, between a Node one and the headless Rust program described in Section 3.
 

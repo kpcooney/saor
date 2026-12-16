@@ -3,8 +3,12 @@
  *
  * Reads a project's audit trail and says, by agent, who did what and what it
  * cost (issue #87, ADR-014). It is the proof that the trail answers those
- * questions on its own: this module is given the events and nothing else — no
- * transcript, no registry.
+ * questions on its own: this module is given the events and the model calls
+ * recorded beside them, and nothing else — no transcript, no registry.
+ *
+ * A model call names a run and not an agent (./token-usage.ts). The events of
+ * that run name the agent, so a call is counted under the agent whose events
+ * carry the same session and host agent id.
  *
  * As a program:
  *
@@ -22,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 import type { AuditEvent } from '../hooks/audit-logger.js';
 
 import { AUDIT_DIRECTORY } from './jsonl-audit-logger.js';
-import { addTokens, NO_TOKENS, type TokenTotals } from './token-usage.js';
+import { addModelCall, addTokens, NO_TOKENS, readModelCalls, type ModelCall, type TokenTotals } from './token-usage.js';
+import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
 /** What one agent did in the events summarized. */
 export interface AgentActivity {
@@ -36,9 +41,9 @@ export interface AgentActivity {
   readonly violations: number;
   readonly filesRead: readonly string[];
   readonly filesWritten: readonly string[];
-  /** Summed over each run of the agent. `undefined` when no run recorded totals. */
+  /** Every model call of the agent, added. `undefined` when none was recorded. */
   readonly tokens: TokenTotals | undefined;
-  /** Runs of the agent that ended with token totals recorded. */
+  /** Runs of the agent that made a recorded model call. */
   readonly runs: number;
 }
 
@@ -49,7 +54,7 @@ export interface AuditSummary {
 }
 
 export interface SummaryFilter {
-  /** Keep only events for this issue, e.g. `#87`. */
+  /** Keep only events and model calls for this issue, e.g. `#87`. */
   readonly issueRef?: string;
   /** Keep, in the file lists, only paths that start with this prefix. */
   readonly under?: string;
@@ -62,31 +67,48 @@ interface Tally {
   violations: number;
   filesRead: Set<string>;
   filesWritten: Set<string>;
-  /** The last totals seen for each run, keyed by session and host agent id. */
-  tokensByRun: Map<string, TokenTotals>;
+  tokens: TokenTotals | undefined;
+  /** The runs `tokens` covers, as {@link runOf} names them. */
+  runs: Set<string>;
 }
 
-/** Summarize audit events by agent, in the order each agent first appears. */
-export function summarizeAudit(events: readonly AuditEvent[], filter: SummaryFilter = {}): AuditSummary {
+/** One run of one agent: a session, and within it a sub-agent's run or the main session. */
+function runOf(sessionId: string, hostAgentId: unknown): string {
+  return `${sessionId}/${typeof hostAgentId === 'string' ? hostAgentId : 'main'}`;
+}
+
+/** Summarize a trail by agent, in the order each agent first appears. */
+export function summarizeAudit(
+  events: readonly AuditEvent[],
+  modelCalls: readonly ModelCall[] = [],
+  filter: SummaryFilter = {},
+): AuditSummary {
   const tallies = new Map<string, Tally>();
-  const tallyFor = (event: AuditEvent): Tally => {
-    let tally = tallies.get(event.agentId);
+  const tallyFor = (agent: Pick<AuditEvent, 'agentId' | 'agentRole'>): Tally => {
+    let tally = tallies.get(agent.agentId);
     if (tally === undefined) {
       tally = {
-        agentRole: event.agentRole,
+        agentRole: agent.agentRole,
         toolCalls: {},
         failedCalls: 0,
         violations: 0,
         filesRead: new Set(),
         filesWritten: new Set(),
-        tokensByRun: new Map(),
+        tokens: undefined,
+        runs: new Set(),
       };
-      tallies.set(event.agentId, tally);
+      tallies.set(agent.agentId, tally);
     }
     return tally;
   };
 
+  // From every event, filtered or not: a run's agent does not depend on the task.
+  const agentOfRun = new Map<string, Pick<AuditEvent, 'agentId' | 'agentRole'>>();
   for (const event of events) {
+    const run = runOf(event.sessionId, event.details['hostAgentId']);
+    if (event.agentId !== UNIDENTIFIED_AGENT && !agentOfRun.has(run)) {
+      agentOfRun.set(run, event);
+    }
     if (filter.issueRef !== undefined && event.issueRef !== filter.issueRef) {
       continue;
     }
@@ -107,10 +129,17 @@ export function summarizeAudit(events: readonly AuditEvent[], filter: SummaryFil
       }
     } else if (event.eventType === 'scope.violation' || event.eventType === 'tool.blocked') {
       tally.violations += 1;
-    } else if (event.eventType === 'agent.completed' && isTokenTotals(details['tokens'])) {
-      // Cumulative for a run, so a later event replaces an earlier one.
-      tally.tokensByRun.set(`${event.sessionId}/${String(details['hostAgentId'] ?? 'main')}`, details['tokens']);
     }
+  }
+
+  for (const call of modelCalls) {
+    if (filter.issueRef !== undefined && call.issueRef !== filter.issueRef) {
+      continue;
+    }
+    const run = runOf(call.sessionId, call.hostAgentId);
+    const tally = tallyFor(agentOfRun.get(run) ?? { agentId: UNIDENTIFIED_AGENT, agentRole: UNIDENTIFIED_AGENT });
+    tally.tokens = addModelCall(tally.tokens ?? NO_TOKENS, call);
+    tally.runs.add(run);
   }
 
   const agents: AgentActivity[] = [...tallies.entries()].map(([agentId, tally]) => ({
@@ -121,8 +150,8 @@ export function summarizeAudit(events: readonly AuditEvent[], filter: SummaryFil
     violations: tally.violations,
     filesRead: [...tally.filesRead].sort(),
     filesWritten: [...tally.filesWritten].sort(),
-    tokens: tally.tokensByRun.size === 0 ? undefined : [...tally.tokensByRun.values()].reduce(addTokens, NO_TOKENS),
-    runs: tally.tokensByRun.size,
+    tokens: tally.tokens,
+    runs: tally.runs.size,
   }));
   const counted = agents.flatMap((agent) => (agent.tokens !== undefined ? [agent.tokens] : []));
   return { agents, tokens: counted.length === 0 ? undefined : counted.reduce(addTokens, NO_TOKENS) };
@@ -134,16 +163,6 @@ function isUnder(filePath: string, prefix: string | undefined): boolean {
   }
   const directory = prefix.endsWith('/') ? prefix : `${prefix}/`;
   return filePath === prefix || filePath.startsWith(directory);
-}
-
-function isTokenTotals(value: unknown): value is TokenTotals {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return ['input', 'output', 'cacheCreation', 'cacheRead', 'total', 'replies'].every(
-    (key) => typeof record[key] === 'number',
-  );
 }
 
 /** A summary as text a person reads. */
@@ -168,7 +187,7 @@ export function formatSummary(summary: AuditSummary): string {
 function formatTokens(tokens: TokenTotals | undefined): string {
   return tokens === undefined
     ? 'not recorded'
-    : `${tokens.total} (input ${tokens.input}, output ${tokens.output}, cache write ${tokens.cacheCreation}, cache read ${tokens.cacheRead}; ${tokens.replies} replies)`;
+    : `${tokens.total} (input ${tokens.input}, output ${tokens.output}, cache write ${tokens.cacheCreation}, cache read ${tokens.cacheRead}; ${tokens.calls} model calls)`;
 }
 
 /** Every event in a project's audit trail, oldest file first. A line that is not JSON is skipped. */
@@ -190,6 +209,11 @@ export function readAuditTrail(projectRoot: string): AuditEvent[] {
     });
 }
 
+/** Summarize everything recorded in a project's `.sdlc/audit/`. */
+export function summarizeProject(projectRoot: string, filter: SummaryFilter = {}): AuditSummary {
+  return summarizeAudit(readAuditTrail(projectRoot), readModelCalls(projectRoot), filter);
+}
+
 function main(argv: readonly string[]): void {
   const valueOf = (flag: string): string | undefined => {
     const index = argv.indexOf(flag);
@@ -203,7 +227,7 @@ function main(argv: readonly string[]): void {
   }
   const issue = valueOf('--issue');
   const under = valueOf('--under');
-  const summary = summarizeAudit(readAuditTrail(resolve(projectRoot)), {
+  const summary = summarizeProject(resolve(projectRoot), {
     ...(issue !== undefined ? { issueRef: `#${issue.replace(/^#/, '')}` } : {}),
     ...(under !== undefined ? { under } : {}),
   });

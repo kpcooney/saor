@@ -71,8 +71,9 @@ export interface InstallOptions {
   readonly auditHookProgram?: string;
 }
 
-/** What an install did, as project-relative paths. */
+/** What an install did. Paths other than the root are project-relative. */
 export interface InstallResult {
+  readonly projectRoot: string;
   readonly written: readonly string[];
   /** Standards files that were already there and were left alone. */
   readonly kept: readonly string[];
@@ -142,7 +143,7 @@ export function installHostLayer(options: InstallOptions): InstallResult {
   if (ignoreLayerState(projectRoot)) {
     written.push('.gitignore');
   }
-  return { written, kept };
+  return { projectRoot, written, kept };
 }
 
 /** Throw, naming every one, if the project's settings files hold a setting that would switch protection off. */
@@ -251,7 +252,7 @@ function main(): void {
     for (const path of result.kept) {
       console.log(`kept   ${path}`);
     }
-    console.log('\nStart a session in the project as the coordinator: claude --agent coordinator');
+    console.log(`\nStart a session as the coordinator: node ${join(HERE, 'session.js')} ${result.projectRoot}`);
   } catch (error) {
     console.error(`install: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
