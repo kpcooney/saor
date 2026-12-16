@@ -11,34 +11,33 @@
  * The run here is a real project on a real filesystem with the layer
  * installed, and the hook inputs a host sends for a coordinator handing work
  * to an architect and a coder. The audit-hook program is run on each input as
- * a host would run it, beside the scope check. The transcripts the token
- * totals come from are files in the layout a host keeps them in. The summary
- * is then built from `.sdlc/audit/` and nothing else.
+ * a host would run it, beside the scope check. The model calls come from a
+ * session started by the launcher, whose host is a small program that sends
+ * the telemetry a host sends (ADR-015). The summary is then built from
+ * `.sdlc/audit/` and nothing else.
  *
- * That a host sends these inputs, and keeps its transcripts where the hook
- * looks, is checked by the live check (src/verify-host-audit.ts).
+ * That a host sends these inputs, and this telemetry, is checked by the live check (src/verify-host-audit.ts).
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { EXIT_NOT_RECORDED, runAuditHook } from '../../src/host/audit-hook-runner.js';
-import { readAuditTrail, summarizeAudit } from '../../src/host/audit-report.js';
+import { summarizeProject, type AuditSummary } from '../../src/host/audit-report.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
+import { runHostSession } from '../../src/host/session.js';
 import { createHostProject, type HostProject } from '../support/host-project.js';
+import { modelCallSpan, traceBatch, type SpanOptions } from '../support/telemetry.js';
 
 const SESSION = 'session-1';
 const SOURCE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'host');
 
 describe('#87 audit hook', () => {
   let project: HostProject;
-  let hostDir: string;
-  let mainTranscript: string;
   let toolUse = 0;
 
   beforeEach(() => {
@@ -51,14 +50,11 @@ describe('#87 audit hook', () => {
       scopeCheckProgram: join(SOURCE, 'scope-check.ts'),
       auditHookProgram: join(SOURCE, 'audit-hook.ts'),
     });
-    hostDir = mkdtempSync(join(tmpdir(), 'saor-host-transcripts-'));
-    mainTranscript = join(hostDir, `${SESSION}.jsonl`);
     toolUse = 0;
   });
 
   afterEach(() => {
     project?.remove();
-    rmSync(hostDir, { recursive: true, force: true });
   });
 
   interface Caller {
@@ -71,7 +67,6 @@ describe('#87 audit hook', () => {
     hook_event_name: event,
     session_id: SESSION,
     cwd: project.root,
-    transcript_path: mainTranscript,
     ...(caller.agent !== undefined ? { agent_type: caller.agent } : {}),
     ...(caller.run !== undefined ? { agent_id: caller.run } : {}),
   });
@@ -99,16 +94,19 @@ describe('#87 audit hook', () => {
     return true;
   }
 
-  /** Write a transcript holding one reply with the given output-token count. */
-  function writeTranscript(path: string, outputTokens: number, inputTokens = 10): void {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
-      path,
-      `${JSON.stringify({ type: 'assistant', message: { id: `msg_${outputTokens}`, usage: { input_tokens: inputTokens, output_tokens: outputTokens } } })}\n`,
-    );
+  /** Run a session whose host reports these model calls and exits. */
+  async function reportModelCalls(...spans: SpanOptions[]): Promise<void> {
+    const batch = JSON.stringify(traceBatch(...spans.map((span) => modelCallSpan({ sessionId: SESSION, ...span }))));
+    const program = `await fetch(process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, { method: 'POST', body: ${JSON.stringify(batch)} })`;
+    const result = await runHostSession({
+      projectRoot: project.root,
+      hostArguments: [],
+      environment: process.env,
+      hostCommand: [process.execPath, '--input-type=module', '-e', program, '--'],
+      stdio: 'pipe',
+    });
+    expect(result).toMatchObject({ exitCode: 0, callsRecorded: spans.length });
   }
-
-  const subAgentTranscript = (run: string): string => join(hostDir, SESSION, 'subagents', `agent-${run}.jsonl`);
 
   const COORDINATOR: Caller = { agent: 'coordinator' };
   const ARCHITECT: Caller = { agent: 'architect', run: 'run-architect' };
@@ -122,23 +120,25 @@ describe('#87 audit hook', () => {
     await call(ARCHITECT, 'Read', { file_path: project.pathOf('src/app.ts') });
     await call(ARCHITECT, 'Write', { file_path: project.pathOf('docs/staging/design-notes.md'), content: 'notes' });
     await call(ARCHITECT, 'Write', { file_path: project.pathOf('src/app.ts'), content: 'not mine' });
-    writeTranscript(subAgentTranscript('run-architect'), 300);
-    await audit('usage', baseInput(ARCHITECT, 'SubagentStop'));
+    await audit('agent-stopped', baseInput(ARCHITECT, 'SubagentStop'));
 
     await call(COORDINATOR, 'Agent', { subagent_type: 'coder', prompt: 'brief' });
     await call(CODER, 'Read', { file_path: 'docs/staging/design-notes.md' });
     await call(CODER, 'Edit', { file_path: project.pathOf('src/app.ts'), old_string: '41', new_string: '42' });
     await call(CODER, 'Bash', { command: 'npm test' }, 'exit code 1');
-    writeTranscript(subAgentTranscript('run-coder'), 700);
-    await audit('usage', baseInput(CODER, 'SubagentStop'));
+    await audit('agent-stopped', baseInput(CODER, 'SubagentStop'));
 
-    writeTranscript(mainTranscript, 50);
-    await audit('usage', baseInput(COORDINATOR, 'Stop'));
-    writeTranscript(mainTranscript, 120);
-    await audit('usage', baseInput(COORDINATOR, 'SessionEnd'));
+    await audit('agent-stopped', baseInput(COORDINATOR, 'Stop'));
+    await reportModelCalls(
+      { spanId: 'c1', input: 10, output: 50 },
+      { spanId: 'a1', run: 'run-architect', input: 10, output: 300 },
+      { spanId: 'd1', run: 'run-coder', input: 10, output: 200 },
+      { spanId: 'd2', run: 'run-coder', input: 10, output: 500, cacheRead: 40 },
+      { spanId: 'c2', input: 10, output: 60 },
+    );
   }
 
-  const agentIn = (summary: ReturnType<typeof summarizeAudit>, name: string) => {
+  const agentIn = (summary: AuditSummary, name: string) => {
     const found = summary.agents.find((agent) => agent.agentId === `agent:${name}`);
     if (found === undefined) {
       throw new Error(`no activity recorded for ${name}`);
@@ -149,7 +149,7 @@ describe('#87 audit hook', () => {
   it('answers who did what, by agent, from the audit trail alone', async () => {
     await runTask();
 
-    const summary = summarizeAudit(readAuditTrail(project.root));
+    const summary = summarizeProject(project.root);
 
     expect(summary.agents.map((agent) => agent.agentId)).toEqual(['agent:coordinator', 'agent:architect', 'agent:coder']);
     expect(agentIn(summary, 'coordinator')).toMatchObject({ toolCalls: { Read: 1, Agent: 2 }, filesWritten: [], violations: 0 });
@@ -167,49 +167,38 @@ describe('#87 audit hook', () => {
     });
   });
 
-  it('gives token totals per agent, taking a session last totals and not their sum', async () => {
+  it('gives token totals per agent, and they add up to everything the host reported', async () => {
     await runTask();
 
-    const summary = summarizeAudit(readAuditTrail(project.root));
+    const summary = summarizeProject(project.root);
 
-    expect(agentIn(summary, 'architect').tokens).toMatchObject({ input: 10, output: 300, total: 310 });
-    expect(agentIn(summary, 'coder').tokens).toMatchObject({ output: 700, total: 710 });
-    expect(agentIn(summary, 'coordinator').tokens).toMatchObject({ output: 120, total: 130 });
-    expect(summary.tokens).toMatchObject({ total: 1150 });
+    expect(agentIn(summary, 'architect').tokens).toMatchObject({ input: 10, output: 300, total: 310, calls: 1 });
+    expect(agentIn(summary, 'coder').tokens).toMatchObject({ input: 20, output: 700, cacheRead: 40, total: 760, calls: 2 });
+    expect(agentIn(summary, 'coordinator').tokens).toMatchObject({ output: 110, total: 130, calls: 2 });
+    expect(summary.tokens).toMatchObject({ total: 1200, calls: 5 });
   });
 
-  it('corrects a sub-agent totals when the session ends, since a host writes its last reply after it stops', async () => {
-    writeTranscript(subAgentTranscript('run-coder'), 700);
-    await audit('usage', baseInput(CODER, 'SubagentStop'));
-    // The last reply reaches the transcript only now, with the note naming the agent.
-    writeFileSync(
-      subAgentTranscript('run-coder'),
-      [100, 700, 900].map((output) => JSON.stringify({ message: { id: `msg_${output}`, usage: { output_tokens: output } } })).join('\n'),
-    );
-    writeFileSync(join(hostDir, SESSION, 'subagents', 'agent-run-coder.meta.json'), JSON.stringify({ agentType: 'coder' }));
-    writeTranscript(mainTranscript, 50);
-    await audit('usage', baseInput(COORDINATOR, 'SessionEnd'));
+  it('names the agent of a run that called no tool, from the event of its stop', async () => {
+    await audit('agent-stopped', baseInput(CODER, 'SubagentStop'));
+    await reportModelCalls({ spanId: 'd1', run: 'run-coder', input: 0, output: 9 });
 
-    const summary = summarizeAudit(readAuditTrail(project.root));
-
-    expect(agentIn(summary, 'coder')).toMatchObject({ tokens: { output: 1700, replies: 3 }, runs: 1 });
-    expect(agentIn(summary, 'coordinator').tokens).toMatchObject({ output: 50 });
-    expect(project.readAudit().filter((event) => event.agentId === 'agent:coder')).toHaveLength(2);
+    expect(project.readAudit()[0]).toMatchObject({ eventType: 'agent.completed', agentId: 'agent:coder', details: { hostEvent: 'SubagentStop' } });
+    expect(summarizeProject(project.root).agents).toMatchObject([{ agentId: 'agent:coder', tokens: { total: 9 } }]);
   });
 
-  it('leaves a sub-agent totals as they were recorded when the host kept no note of whose transcript it is', async () => {
-    writeTranscript(subAgentTranscript('run-coder'), 700);
-    await audit('usage', baseInput(CODER, 'SubagentStop'));
-    writeTranscript(mainTranscript, 50);
-    await audit('usage', baseInput(COORDINATOR, 'SessionEnd'));
+  it('records no account details from the telemetry', async () => {
+    await runTask();
 
-    expect(project.readAudit().filter((event) => event.agentId === 'agent:coder')).toHaveLength(1);
+    const files = readdirSync(project.pathOf('.sdlc/audit'), { recursive: true, withFileTypes: true }).filter((each) => each.isFile());
+    const recorded = files.map((file) => readFileSync(join(file.parentPath, file.name), 'utf8')).join('');
+    expect(recorded).toContain('run-architect');
+    expect(recorded).not.toMatch(/person@example\.invalid|account-1/);
   });
 
   it('picks out the staging files each agent read and wrote', async () => {
     await runTask();
 
-    const summary = summarizeAudit(readAuditTrail(project.root), { under: 'docs/staging' });
+    const summary = summarizeProject(project.root, { under: 'docs/staging' });
 
     expect(agentIn(summary, 'architect')).toMatchObject({ filesRead: [], filesWritten: ['docs/staging/design-notes.md'] });
     expect(agentIn(summary, 'coder')).toMatchObject({ filesRead: ['docs/staging/design-notes.md'], filesWritten: [] });
@@ -257,22 +246,13 @@ describe('#87 audit hook', () => {
     expect(parameters['file_path']).toBe(project.pathOf('docs/long.md'));
   });
 
-  it('says the totals are unavailable, and records no number, when the transcript cannot be read', async () => {
-    const outcome = await audit('usage', baseInput(CODER, 'SubagentStop'));
+  it('reports token use as not recorded when the session was not started by the launcher', async () => {
+    await call(CODER, 'Read', { file_path: project.pathOf('docs/design.md') });
 
-    expect(outcome.exitCode).toBe(0);
-    expect(project.readAudit()[0]).toMatchObject({ eventType: 'agent.completed', result: 'failure', agentId: 'agent:coder' });
-    expect(project.readAudit()[0]?.details).not.toHaveProperty('tokens');
-    expect(summarizeAudit(readAuditTrail(project.root)).tokens).toBeUndefined();
-  });
+    const summary = summarizeProject(project.root);
 
-  it('uses the transcript path the host names for a sub-agent when it sends one', async () => {
-    const elsewhere = join(hostDir, 'elsewhere.jsonl');
-    writeTranscript(elsewhere, 900);
-
-    await audit('usage', { ...baseInput(CODER, 'SubagentStop'), agent_transcript_path: elsewhere });
-
-    expect(project.readAudit()[0]?.details['tokens']).toMatchObject({ output: 900 });
+    expect(agentIn(summary, 'coder')).toMatchObject({ toolCalls: { Read: 1 }, tokens: undefined });
+    expect(summary.tokens).toBeUndefined();
   });
 
   describe('when it cannot record', () => {

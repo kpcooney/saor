@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runAuditHook } from '../../src/host/audit-hook-runner.js';
-import { formatSummary, readAuditTrail, summarizeAudit } from '../../src/host/audit-report.js';
+import { formatSummary, summarizeProject } from '../../src/host/audit-report.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
 import { closeStaging, listStaging, openStaging } from '../../src/host/staging.js';
@@ -134,7 +134,7 @@ describe('#88 handoff format and staging directory', () => {
     expect(await write('coder', 'src/app.ts', 'export const answer = 42;\n')).toBe(true);
     expect(await write('coder', '.staging/88/notes.md', 'Tried a constant first.\n')).toBe(true);
 
-    const summary = summarizeAudit(readAuditTrail(project.root), { under: '.staging/88' });
+    const summary = summarizeProject(project.root, { under: '.staging/88' });
     const activity = Object.fromEntries(summary.agents.map((agent) => [agent.agentId, agent]));
     expect(activity['agent:architect']).toMatchObject({ filesWritten: ['.staging/88/design.md'] });
     expect(activity['agent:coder']).toMatchObject({ filesRead: ['.staging/88/design.md'], filesWritten: ['.staging/88/notes.md'] });
@@ -178,7 +178,7 @@ describe('#88 handoff format and staging directory', () => {
     expect(secondDone?.details['reply']).toMatchObject({ pointers: 0 });
     expect((secondDone?.details['reply'] as { status?: string }).status).toBeUndefined();
 
-    expect(summarizeAudit(readAuditTrail(project.root)).handoffs).toMatchObject({
+    expect(summarizeProject(project.root).handoffs).toMatchObject({
       briefs: 2,
       completeBriefs: 1,
       briefPointers: 2,
@@ -203,7 +203,7 @@ describe('#88 handoff format and staging directory', () => {
     // The trail itself holds the cut text; the measure is what tells a long brief from a short one.
     expect(String((invoked?.details['parameters'] as { prompt: string }).prompt).length).toBeLessThan(longBrief.length);
 
-    const summary = summarizeAudit(readAuditTrail(project.root));
+    const summary = summarizeProject(project.root);
     expect(summary.handoffs).toMatchObject({
       briefCharacters: longBrief.length + BRIEF.length,
       replyCharacters: longReply.length + REPLY.length,
@@ -216,7 +216,7 @@ describe('#88 handoff format and staging directory', () => {
   it('leaves the handoffs lines out of a report with no hand-off in it', async () => {
     await read('coder', 'src/app.ts');
 
-    expect(formatSummary(summarizeAudit(readAuditTrail(project.root)))).not.toContain('handoffs:');
+    expect(formatSummary(summarizeProject(project.root))).not.toContain('handoffs:');
   });
 
   it('builds nothing database-backed: staging is files and directories only', () => {

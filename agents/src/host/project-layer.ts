@@ -197,8 +197,7 @@ export type HostHookEvent =
   | 'PostToolUse'
   | 'PostToolUseFailure'
   | 'SubagentStop'
-  | 'Stop'
-  | 'SessionEnd';
+  | 'Stop';
 
 /** The part of a host settings file the layer owns. */
 export interface HostLayerSettings {
@@ -232,7 +231,7 @@ const HOOK_TIMEOUT_SECONDS = 30;
  *     check cannot be started, and after every shell command whether it
  *     succeeded or failed;
  *   - the audit hook (./audit-hook-runner.ts) around every tool call, and when
- *     an agent stops, to record what it used;
+ *     an agent stops;
  *   - the sandbox settings of ./sandbox-settings.ts;
  *   - a read-deny rule for every protected path, which keeps those files out
  *     of a directory sweep the scope check would not see file by file.
@@ -245,16 +244,15 @@ export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettin
   });
 
   const audit = `node ${shellQuote(options.auditHookProgram)}`;
-  const usage = [hook(`${audit} usage`, '')];
+  const stopped = [hook(`${audit} agent-stopped`, '')];
 
   return {
     hooks: {
       PreToolUse: [hook(`${program} pre-tool || ${BLOCK_WHEN_CHECK_CANNOT_RUN}`, '*'), hook(`${audit} tool-invoked`, '*')],
       PostToolUse: [hook(`${program} post-shell`, 'Bash'), hook(`${audit} tool-completed`, '*')],
       PostToolUseFailure: [hook(`${program} post-shell`, 'Bash'), hook(`${audit} tool-completed`, '*')],
-      SubagentStop: usage,
-      Stop: usage,
-      SessionEnd: usage,
+      SubagentStop: stopped,
+      Stop: stopped,
     },
     sandbox: hostSandboxSettings(options.projectRoot),
     permissions: { deny: PROTECTED_PROJECT_GLOBS.map((glob) => `Read(./${glob})`) },

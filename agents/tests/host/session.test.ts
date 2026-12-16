@@ -1,0 +1,102 @@
+/**
+ * agents/tests/host/session.test.ts
+ *
+ * Tests for starting a host session with its token use recorded. The host is a
+ * small Node program standing in for `claude`: it is a real process, and it
+ * sends real telemetry to the receiver it is pointed at.
+ */
+
+import { writeFileSync } from 'node:fs';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { runHostSession, type HostSessionOptions } from '../../src/host/session.js';
+import { readModelCalls } from '../../src/host/token-usage.js';
+import { createHostProject, type HostProject } from '../support/host-project.js';
+import { modelCallSpan, traceBatch } from '../support/telemetry.js';
+
+describe('runHostSession', () => {
+  let project: HostProject;
+
+  beforeEach(() => {
+    project = createHostProject({ ignoreLayerState: true });
+  });
+
+  afterEach(() => {
+    project?.remove();
+  });
+
+  /** Run a session whose host is the given program text. */
+  function run(program: string, overrides: Partial<HostSessionOptions> = {}) {
+    const path = project.pathOf('.sdlc/host.mjs');
+    writeFileSync(path, program);
+    return runHostSession({
+      projectRoot: project.root,
+      hostArguments: [],
+      environment: process.env,
+      hostCommand: [process.execPath, path],
+      stdio: 'pipe',
+      ...overrides,
+    });
+  }
+
+  const send = (...spans: Record<string, unknown>[]): string =>
+    `const send = (body) => fetch(process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, { method: 'POST', body });
+     await send(${JSON.stringify(JSON.stringify(traceBatch(...spans)))});`;
+
+  it('records each call the host reports, with the issue of the checked-out branch', async () => {
+    const result = await run(send(modelCallSpan({ spanId: 'a1', run: 'run-coder', output: 7 }), modelCallSpan({ spanId: 'a2' })));
+
+    expect(result).toMatchObject({ exitCode: 0, callsRecorded: 2 });
+    expect(readModelCalls(project.root)).toEqual([
+      expect.objectContaining({ id: 'a1', hostAgentId: 'run-coder', output: 7, issueRef: '#86' }),
+      expect.objectContaining({ id: 'a2', issueRef: '#86' }),
+    ]);
+  });
+
+  it('counts a call once when the host sends its batch twice', async () => {
+    const batch = send(modelCallSpan({ spanId: 'a1' }));
+    const result = await run(`{ ${batch} } { ${batch} }`);
+
+    expect(result.callsRecorded).toBe(1);
+    expect(readModelCalls(project.root)).toHaveLength(1);
+  });
+
+  it('starts the host in the project as the coordinator, with telemetry on and the rest of the environment kept', async () => {
+    const result = await run(
+      `console.log(JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2), telemetry: process.env.CLAUDE_CODE_ENABLE_TELEMETRY, kept: process.env.KEPT }))`,
+      { hostArguments: ['-p', 'hello'], environment: { ...process.env, KEPT: 'yes' } },
+    );
+
+    expect(JSON.parse(result.output)).toEqual({
+      cwd: project.root,
+      argv: ['--agent', 'coordinator', '-p', 'hello'],
+      telemetry: '1',
+      kept: 'yes',
+    });
+  });
+
+  it.each([[['--agent', 'other']], [['--agent=other']]])('leaves the agent alone when the arguments %j name one', async (hostArguments) => {
+    const result = await run('console.log(process.argv.slice(2).join(" "))', { hostArguments });
+
+    expect(result.output.trim()).toBe(hostArguments.join(' '));
+  });
+
+  it('passes on the exit code of a host that fails, and says that nothing was recorded', async () => {
+    expect(await run('process.exit(3)')).toEqual({ exitCode: 3, output: '', callsRecorded: 0 });
+  });
+
+  it('says why when a call cannot be written down, and lets the session finish', async () => {
+    project.write('.sdlc/audit/usage', 'in the way');
+
+    const result = await run(`${send(modelCallSpan({ spanId: 'a1' }))} console.log('finished');`);
+
+    expect(result).toMatchObject({ exitCode: 0, callsRecorded: 0 });
+    expect(result.output).toContain('finished');
+    expect(result.recordingError).toBeTruthy();
+  });
+
+  it('throws when the host cannot be started', async () => {
+    await expect(run('', { hostCommand: ['/no/such/host'] })).rejects.toThrow('could not run /no/such/host');
+  });
+});

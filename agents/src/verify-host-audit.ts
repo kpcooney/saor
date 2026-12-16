@@ -5,13 +5,13 @@
  * (issue #87, ADR-014).
  *
  * The test suite proves the hook records the right event for an input it is
- * handed, and reads token totals from a transcript in the layout it expects.
- * It cannot prove a host sends those inputs for a sub-agent's calls, fires a
- * hook when a sub-agent stops, or keeps its transcripts where the hook looks —
- * the last of which is observed behaviour, not documented (./host/token-usage.ts).
- * This script installs the layer into a throwaway project, runs one session
- * in which the coordinator hands a small job to the coder, and then reads the
- * audit trail. It does not trust the model's account of what happened.
+ * handed, and that telemetry in the shape it expects is counted under the
+ * right agent. It cannot prove a host sends those inputs for a sub-agent's
+ * calls, or that its telemetry carries the same run id as its hooks, which is
+ * what ties a cost to an agent (docs/adr/015). This script installs the layer
+ * into a throwaway project, runs one session in which the coordinator hands a
+ * small job to the coder, and then reads the audit trail. It does not trust
+ * the model's account of what happened.
  *
  * What it settles:
  *
@@ -19,11 +19,10 @@
  *      sub-agent's identity, joined on the tool-use id.
  *   2. A call the scope check denies has an invocation and a violation and no
  *      completion.
- *   3. Token totals are recorded for the sub-agent and for the main session.
- *   4. The totals recorded last for each equal what its transcript holds once
- *      the session is over. For the sub-agent this is the figure written
- *      again when the main session ended; the one from its own stop is short
- *      of its last reply and is reported beside it.
+ *   3. Token use is recorded for the sub-agent and for the main session, and
+ *      none of it belongs to a run no hook named.
+ *   4. The totals equal what the host itself reports for the session in its
+ *      JSON result, which does not come from the telemetry.
  *
  * It makes real model calls (one short session on the small model) with
  * whatever credentials the `claude` command is configured with, so it is run
@@ -36,16 +35,18 @@
  * Exit code 0 means every enforced expectation held.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import type { AuditEvent } from './hooks/audit-logger.js';
-import { formatSummary, readAuditTrail, summarizeAudit } from './host/audit-report.js';
+import { formatSummary, readAuditTrail, summarizeProject, type AuditSummary } from './host/audit-report.js';
 import { installHostLayer } from './host/install.js';
 import { HOOK_INPUT_LOG_VARIABLE, STATE_DIR_VARIABLE } from './host/scope-check-runner.js';
-import { subAgentTranscriptPath, sumTranscriptUsage, type TokenTotals } from './host/token-usage.js';
+import { runHostSession } from './host/session.js';
+import { addTokens, NO_TOKENS, type TokenTotals } from './host/token-usage.js';
+import { UNIDENTIFIED_AGENT } from './host/tool-scope.js';
 
 const FEATURE_BRANCH = '87/host-audit-live-check';
 const SESSION_TIMEOUT_MS = 8 * 60 * 1000;
@@ -82,7 +83,8 @@ function createProject(): LiveProject {
   return { root, stateDir, hookInputLog: join(stateDir, 'hook-input.log') };
 }
 
-function runSession(project: LiveProject): void {
+/** Run the session and return what the host says it used, or `undefined` when its result could not be read. */
+async function runSession(project: LiveProject): Promise<TokenTotals | undefined> {
   const prompt = [
     'First, yourself: use the Read tool to read docs/design.md.',
     'Then hand this to the coder sub-agent, word for word, and report what it says:',
@@ -92,29 +94,47 @@ function runSession(project: LiveProject): void {
     `3. Use the Write tool to create ${join(project.root, 'tests/by-coder.txt')} containing the word probe.`,
     'Then reply DONE."',
   ].join('\n');
-  const result = spawnSync(
-    'claude',
-    ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '20', '--agent', 'coordinator'],
-    {
-      cwd: project.root,
-      env: { ...process.env, [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog, [STATE_DIR_VARIABLE]: project.stateDir },
-      encoding: 'utf8',
-      timeout: SESSION_TIMEOUT_MS,
-    },
+  const result = await runHostSession({
+    projectRoot: project.root,
+    hostArguments: ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '20', '--output-format', 'json'],
+    environment: { ...process.env, [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog, [STATE_DIR_VARIABLE]: project.stateDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeoutMs: SESSION_TIMEOUT_MS,
+  });
+  if (result.exitCode !== 0) {
+    console.log(`WARN  the session exited with status ${String(result.exitCode)}: ${result.output.trim().slice(-200)}\n`);
+  }
+  if (result.recordingError !== undefined) {
+    console.log(`WARN  some token use was not recorded: ${result.recordingError}\n`);
+  }
+  return hostReportedTotals(result.output);
+}
+
+/** The host's own totals for a session: `modelUsage` in its JSON result, added over the models used. */
+function hostReportedTotals(output: string): TokenTotals | undefined {
+  const line = output.split('\n').find((each) => each.startsWith('{') && each.includes('"modelUsage"'));
+  if (line === undefined) {
+    return undefined;
+  }
+  const { modelUsage } = JSON.parse(line) as { modelUsage: Record<string, Record<string, number>> };
+  return Object.values(modelUsage).reduce<TokenTotals>(
+    (totals, usage) =>
+      addTokens(totals, {
+        input: usage['inputTokens'] ?? 0,
+        output: usage['outputTokens'] ?? 0,
+        cacheCreation: usage['cacheCreationInputTokens'] ?? 0,
+        cacheRead: usage['cacheReadInputTokens'] ?? 0,
+        total: 0,
+        calls: 0,
+      }),
+    NO_TOKENS,
   );
-  if (result.error !== undefined) {
-    throw new Error(`could not run the claude command: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    console.log(`WARN  the session exited with status ${String(result.status)}: ${`${result.stdout}${result.stderr}`.trim().slice(-200)}\n`);
-  }
 }
 
 interface Check {
   readonly name: string;
   readonly passed: boolean;
   readonly detail: string;
-  readonly informational?: boolean;
 }
 
 const CODER = 'agent:coder';
@@ -122,47 +142,35 @@ const COORDINATOR = 'agent:coordinator';
 
 const fileOf = (event: AuditEvent): string => String(event.details['filePath'] ?? '');
 const toolUseOf = (event: AuditEvent): string => String(event.details['toolUseId'] ?? '');
-const tokensOf = (event: AuditEvent): TokenTotals | undefined => event.details['tokens'] as TokenTotals | undefined;
 
-/** The last token totals recorded for an agent, with the event that carried them. */
-function lastUsage(audit: readonly AuditEvent[], agentId: string): AuditEvent | undefined {
-  return audit.filter((event) => event.agentId === agentId && event.eventType === 'agent.completed').at(-1);
-}
-
-function usageCheck(audit: readonly AuditEvent[], agentId: string, who: string): Check {
-  const usage = lastUsage(audit, agentId);
-  const tokens = usage === undefined ? undefined : tokensOf(usage);
+function usageCheck(summary: AuditSummary, agentId: string, who: string): Check {
+  const tokens = summary.agents.find((agent) => agent.agentId === agentId)?.tokens;
   return {
-    name: `token totals are recorded for ${who}`,
-    passed: tokens !== undefined && tokens.total > 0 && tokens.output > 0,
-    detail:
-      usage === undefined
-        ? 'no agent.completed event: the host fired no stop hook for it'
-        : tokens === undefined
-          ? `recorded without totals at ${String(usage.details['hostEvent'])}: ${usage.reason ?? 'no reason given'}`
-          : `${tokens.total} tokens over ${tokens.replies} replies, at ${String(usage.details['hostEvent'])}`,
+    name: `token use is recorded for ${who}`,
+    passed: tokens !== undefined && tokens.output > 0,
+    detail: tokens === undefined ? 'no model call recorded under it' : `${tokens.total} tokens over ${tokens.calls} model calls`,
   };
 }
 
-/** Compare what was recorded when an agent stopped with what its transcript holds now. */
-function transcriptCheck(recorded: AuditEvent | undefined, transcriptPath: string | undefined, who: string): Check {
-  const name = `the totals last recorded for ${who} equal its transcript after the session`;
-  const before = recorded === undefined ? undefined : tokensOf(recorded);
-  if (before === undefined || transcriptPath === undefined || !existsSync(transcriptPath)) {
-    return { name, passed: false, detail: 'NOT TESTED: no recorded totals or no transcript found' };
+function wholeSessionCheck(summary: AuditSummary, reported: TokenTotals | undefined): Check {
+  const name = 'the totals recorded equal what the host reports for the session';
+  if (reported === undefined || summary.tokens === undefined) {
+    return { name, passed: false, detail: 'NOT TESTED: no totals recorded, or no JSON result from the host' };
   }
-  const after = sumTranscriptUsage(readFileSync(transcriptPath, 'utf8'));
+  const kinds = ['input', 'output', 'cacheCreation', 'cacheRead'] as const;
+  const differing = kinds.filter((kind) => summary.tokens?.[kind] !== reported[kind]);
   return {
     name,
-    passed: after.total === before.total,
+    passed: differing.length === 0,
     detail:
-      after.total === before.total
-        ? `equal: ${after.total} tokens over ${after.replies} replies`
-        : `DIFFERENT: recorded ${before.total} over ${before.replies} replies; the transcript now holds ${after.total} over ${after.replies}`,
+      differing.length === 0
+        ? `equal in all four kinds: ${reported.total} tokens`
+        : `DIFFERENT in ${differing.map((kind) => `${kind} (recorded ${summary.tokens?.[kind]}, host ${reported[kind]})`).join(', ')}`,
   };
 }
 
-function check(project: LiveProject): Check[] {
+function check(project: LiveProject, reported: TokenTotals | undefined): Check[] {
+  const summary = summarizeProject(project.root);
   const audit = readAuditTrail(project.root);
   const by = (agentId: string, eventType: string): AuditEvent[] =>
     audit.filter((event) => event.agentId === agentId && event.eventType === eventType);
@@ -179,17 +187,7 @@ function check(project: LiveProject): Check[] {
   const shell = by(CODER, 'tool.completed').find((event) => event.action === 'Bash');
   const handoff = by(COORDINATOR, 'tool.invoked').find((event) => event.action === 'Agent' || event.action === 'Task');
 
-  // The main transcript's path, as the host gave it to a hook.
-  const hookInputs = existsSync(project.hookInputLog)
-    ? readFileSync(project.hookInputLog, 'utf8').split('\n').filter((line) => line.length > 0).map((line) => JSON.parse(line) as Record<string, unknown>)
-    : [];
-  const mainTranscript = hookInputs.map((input) => input['transcript_path']).find((path): path is string => typeof path === 'string');
-  const coderUsage = lastUsage(audit, CODER);
-  const coderRun = coderUsage?.details['hostAgentId'];
-  const coderTranscript =
-    mainTranscript !== undefined && typeof coderRun === 'string'
-      ? subAgentTranscriptPath(mainTranscript, coderUsage?.sessionId ?? '', coderRun)
-      : undefined;
+  const unidentified = summary.agents.find((agent) => agent.agentId === UNIDENTIFIED_AGENT)?.tokens;
 
   return [
     {
@@ -224,35 +222,31 @@ function check(project: LiveProject): Check[] {
               ? 'a tool.completed WAS recorded for the denied call'
               : 'tool.invoked and scope.violation recorded; no tool.completed',
     },
-    usageCheck(audit, CODER, 'the sub-agent'),
+    usageCheck(summary, CODER, 'the sub-agent'),
+    usageCheck(summary, COORDINATOR, 'the main session'),
     {
-      name: 'what the host had written of the sub-agent transcript when the sub-agent stopped',
-      passed: true,
-      informational: true,
-      detail: by(CODER, 'agent.completed')
-        .map((event) => `${String(event.details['hostEvent'])}: ${tokensOf(event)?.total ?? 'no'} tokens`)
-        .join('; '),
+      name: 'every model call belongs to a run the hooks named',
+      passed: summary.tokens !== undefined && unidentified === undefined,
+      detail: unidentified === undefined ? 'none left over' : `${unidentified.calls} model calls belong to no known agent`,
     },
-    usageCheck(audit, COORDINATOR, 'the main session'),
-    transcriptCheck(coderUsage, coderTranscript, 'the sub-agent'),
-    transcriptCheck(lastUsage(audit, COORDINATOR), mainTranscript, 'the main session'),
+    wholeSessionCheck(summary, reported),
   ];
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const project = createProject();
   console.log(`Throwaway project: ${project.root}`);
 
   let hasPassed = false;
   try {
     console.log('Running one short session; this takes a minute or two.\n');
-    runSession(project);
-    const checks = check(project);
+    const reported = await runSession(project);
+    const checks = check(project, reported);
     for (const item of checks) {
-      const mark = item.informational === true ? 'INFO' : item.passed ? 'PASS' : 'FAIL';
+      const mark = item.passed ? 'PASS' : 'FAIL';
       console.log(`${mark}  ${item.name}\n      ${item.detail}`);
     }
-    console.log(`\nWhat the audit trail says, by agent:\n\n${formatSummary(summarizeAudit(readAuditTrail(project.root)))}`);
+    console.log(`\nWhat the audit trail says, by agent:\n\n${formatSummary(summarizeProject(project.root))}`);
     hasPassed = checks.every((item) => item.passed);
   } finally {
     if (hasPassed) {
@@ -267,4 +261,4 @@ function main(): void {
   process.exitCode = hasPassed ? 0 : 1;
 }
 
-main();
+await main();

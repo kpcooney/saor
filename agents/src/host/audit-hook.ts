@@ -3,7 +3,7 @@
  *
  * The audit hook as a program a host runs (issue #87):
  *
- *     node dist/host/audit-hook.js tool-invoked | tool-completed | usage
+ *     node dist/host/audit-hook.js tool-invoked | tool-completed | agent-stopped
  *
  * The hook input is read from standard input. Nothing is written to standard
  * output. See ./audit-hook-runner.ts for what each mode records.

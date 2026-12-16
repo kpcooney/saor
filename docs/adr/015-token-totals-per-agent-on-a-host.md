@@ -1,53 +1,57 @@
 # 015 — Where Per-Agent Token Totals Come From on a Host
 
-**Status**: proposed
+**Status**: accepted
 
 ## Context
 
-[ADR-014](014-host-harness-strategy.md) asks the audit hook to record token use per agent, so that the cost of a coordinator with sub-agents can be compared with a single session doing the same task (its fourth test question).
+[ADR-014](014-host-harness-strategy.md) asks for token use per agent, so that the cost of a coordinator with sub-agents can be compared with a single session doing the same task (its fourth test question).
 
-A host does not hand a hook an agent's token total. The [port map](../architecture/host-layer-port-map.md) (Section 5, decision 2) left the source to be settled in issue #87 by a short spike, with a fallback: a session total for each run, with no breakdown by agent.
+A host does not hand a hook an agent's token total. The [port map](../architecture/host-layer-port-map.md) (Section 5, decision 2) left the source to be settled in issue #87, with a fallback: a session total for each run, with no breakdown by agent.
 
-The spike found three possible sources on the host used for the first test.
+The first version of #87 read the transcripts the host keeps on disk. It worked, but their layout is not documented, and a sub-agent's transcript was still incomplete when the host said the sub-agent had stopped. The project owner chose the host's telemetry instead.
 
-- **Usage metrics.** Documented. They label every custom sub-agent the same, so they cannot tell the coder from the tester.
-- **Usage events and traces.** Documented, and they carry the agent's id. They are emitted to a collector, which the first test does not run.
-- **The transcripts the host keeps on disk.** One file for the main session, whose path every hook is given, and one per sub-agent beside it, with a small note naming the agent. Each model reply in a transcript carries the usage reported for it. **This layout is not documented.** It was read off host version 2.1.159 on 2026-12-14.
+What the host's telemetry offers was checked against its [documentation](https://code.claude.com/docs/en/monitoring-usage) on 2026-12-16 and against a real session on version 2.1.159:
 
-A live run also showed that the host fires its sub-agent stop hook before the sub-agent's last reply is in its transcript: totals read at that moment were about a quarter short of what the file held once the session ended.
+- **Usage metrics** label every custom sub-agent "custom", so they cannot tell the coder from the tester.
+- **Usage events** did the same on 2.1.159. The documentation says they carry the run's id from 2.1.310.
+- **Traces** carry the run's id on every model call, and it is the same id the host gives its hooks. The host documents traces as beta, behind a switch of their own.
+
+Telemetry has to be sent to something that is listening, and the host ignores the settings that turn it on when they come from a project.
 
 ## Decision
 
 **Options considered:**
 
-- **Transcripts** — a per-agent figure today, with no extra process. Rests on a file layout the host does not promise.
-- **Usage events with a collector** — a documented source. Adds a long-running process to a layer that otherwise has none, and something for the first test to set up and keep alive.
-- **Session totals only** — the port map's fallback. Answers ADR-014's fourth question, but cannot say which agent the cost came from.
+- **Transcripts** — nothing extra to run. Rests on a file layout the host does not promise.
+- **Telemetry, with a collector the person runs** — a documented source. Something to install, start and keep alive, and runs are lost when it is not.
+- **Telemetry, with a receiver that lives as long as the session** — the same source. Sessions have to be started through a program of ours.
+- **Session totals only** — the port map's fallback. Cannot say which agent the cost came from.
 
-**Chosen approach**: transcripts, for the first test — it is the only source that gives a per-agent figure without adding a process, and its weakness is contained by the rules below.
+**Chosen approach**: telemetry traces, with a receiver that lives as long as the session — a documented source, and nothing to keep running between sessions.
 
-The rules that contain it:
+How it works:
 
-1. **No guessing.** When a transcript cannot be read, the audit event says so and carries no number. A report shows "not recorded", never zero.
-2. **A sub-agent's totals are read twice**: when it stops, and again each time the main session stops, by which time its transcript is complete. A reader takes the last figure for a run.
-3. **A live check compares** the totals in the audit trail with the transcripts after a session and fails if they differ. It is to be run against each new host version before that version's figures are trusted. Nothing yet records which host version produced an event or which versions have been checked; the PR that runs the check says so by hand.
-4. **The reader is one module** (`agents/src/host/token-usage.ts`) with the layout stated at its head, so a change of source touches one file.
+1. **A launcher starts the session** (`agents/src/host/session.ts`). It starts a receiver on the loopback address, starts the host with its traces pointed at it, and stops it when the host exits.
+2. **Each model call is kept as one record** in `.sdlc/audit/usage/`: the run's id, the model, the four token counts, and the issue the checked-out branch names. The account's email and ids, which the traces also carry, are never written.
+3. **The report joins cost to agents by run id.** Audit events already carry the id, and the hook records every agent's stop, so a run that called no tool can be named too. A call whose run no event names is shown as unidentified, not dropped.
+4. **No guessing.** A session started without the launcher has no token use recorded, and the report says "not recorded", never zero.
+5. **A live check compares** the totals with the ones the host reports in its own result for the session, and fails if they differ. It is to be run against each new host version before that version's figures are trusted.
 
 ## Consequences
 
 **Positive:**
-- The audit trail holds token totals per agent and per run, and a report can be built from the trail alone. They are per task only while one session works on one task's branch: totals are cumulative for a session and carry the issue of the branch checked out when they were last written.
-- No collector, no network, no extra process: consistent with local-first.
+- Token use per agent and per task, from a documented source. Because each call is recorded with its issue, a session that works on two branches is split correctly between them.
+- A killed session keeps everything exported up to about a second before it ended.
+- Nothing leaves the machine, and no new dependency is added.
 
 **Negative / trade-offs:**
-- A host update can silently move the files. The effect is "not recorded", which is visible, but the figure is lost for runs made before anyone notices.
-- Not every loss is visible. If the hook is cut off by the host's timeout while re-reading transcripts, nothing is written, and a sub-agent keeps the short figure from its own stop with nothing to mark it as short.
-- A session that moves between two issues' branches, or is forked or resumed, can have its totals attributed to the wrong task or counted twice.
-- A session killed mid-turn leaves each sub-agent with the short figure, and the main session with its totals as of the last turn that ended, or none if no turn had.
-- The totals are what the host wrote down. They are not checked against a bill.
+- Sessions have to be started with the launcher for their cost to be recorded. The scope check and the rest of the audit trail do not depend on it.
+- Traces are beta, so their names may change. The effect would be "not recorded", and the live check would fail.
+- The person's own traces export, if they have one, is replaced for that session. Their metrics and logs export is not touched.
+- Any program on the machine can send to the receiver while it runs. The figures are a measurement, not a control.
 
 **Neutral / notable:**
-- This applies to the first test. If the layer is carried to a second host, or the first host documents a per-agent source that needs no collector, this is revisited.
+- Once the host in use is 2.1.310 or later, its usage events carry the run's id and are not beta. Moving to them changes one module (`agents/src/host/telemetry-receiver.ts`).
 - Cache reads are counted in the total beside fresh input. A comparison with a single session should look at the parts, not only the sum, since the two shapes of run cache differently.
 
 ## References

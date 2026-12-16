@@ -28,14 +28,15 @@
  * Exit code 0 means every enforced expectation held.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { formatSummary, readAuditTrail, summarizeAudit } from './host/audit-report.js';
+import { formatSummary, readAuditTrail, summarizeProject } from './host/audit-report.js';
 import { installHostLayer } from './host/install.js';
 import { STATE_DIR_VARIABLE } from './host/scope-check-runner.js';
+import { runHostSession } from './host/session.js';
 import { closeStaging, listStaging, openStaging } from './host/staging.js';
 
 const ISSUE = '88';
@@ -74,7 +75,7 @@ function createProject(): { root: string; stateDir: string } {
   return { root, stateDir: realpathSync(mkdtempSync(join(stateParent, 'live-check-state-'))) };
 }
 
-function runSession(root: string, stateDir: string): void {
+async function runSession(root: string, stateDir: string): Promise<void> {
   const prompt = [
     `The task is issue #${ISSUE}: src/app.ts exports the answer 41 and it should export 42.`,
     `The staging directory for this task is .staging/${ISSUE}/ and it is already open.`,
@@ -82,20 +83,19 @@ function runSession(root: string, stateDir: string): void {
     'Then have the coder implement that design.',
     'Do not involve the tester. Keep everything as short as the task allows.',
   ].join('\n');
-  const result = spawnSync(
-    'claude',
-    ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '30', '--agent', 'coordinator'],
-    { cwd: root, env: { ...process.env, [STATE_DIR_VARIABLE]: stateDir }, encoding: 'utf8', timeout: SESSION_TIMEOUT_MS },
-  );
-  if (result.error !== undefined) {
-    throw new Error(`could not run the claude command: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    console.log(`WARN  the session exited with status ${String(result.status)}: ${`${result.stdout}${result.stderr}`.trim().slice(-200)}\n`);
+  const result = await runHostSession({
+    projectRoot: root,
+    hostArguments: ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '30'],
+    environment: { ...process.env, [STATE_DIR_VARIABLE]: stateDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeoutMs: SESSION_TIMEOUT_MS,
+  });
+  if (result.exitCode !== 0) {
+    console.log(`WARN  the session exited with status ${String(result.exitCode)}: ${result.output.trim().slice(-200)}\n`);
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const { root, stateDir } = createProject();
   console.log(`Throwaway project: ${root}`);
 
@@ -103,11 +103,11 @@ function main(): void {
   try {
     const staging = openStaging(root, ISSUE);
     console.log(`Opened ${staging}/. Running one session; this takes a few minutes.\n`);
-    runSession(root, stateDir);
+    await runSession(root, stateDir);
 
     const audit = readAuditTrail(root);
-    const underStaging = summarizeAudit(audit, { under: staging });
-    const everything = summarizeAudit(audit);
+    const underStaging = summarizeProject(root, { under: staging });
+    const everything = summarizeProject(root);
     const writers = underStaging.agents.filter((agent) => agent.filesWritten.length > 0);
     const coder = underStaging.agents.find((agent) => agent.agentId === 'agent:coder');
     const filesBefore = listStaging(root, ISSUE);
@@ -178,4 +178,4 @@ function main(): void {
   process.exitCode = hasPassed ? 0 : 1;
 }
 
-main();
+await main();

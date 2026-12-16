@@ -202,9 +202,8 @@ describe('host settings', () => {
     expect(settings.hooks.PreToolUse).toEqual([settings.hooks.PreToolUse[0], audit('tool-invoked', '*')]);
     expect(settings.hooks.PostToolUse).toEqual([settings.hooks.PostToolUse[0], audit('tool-completed', '*')]);
     expect(settings.hooks.PostToolUseFailure).toEqual([settings.hooks.PostToolUseFailure[0], audit('tool-completed', '*')]);
-    expect(settings.hooks.SubagentStop).toEqual([audit('usage', '')]);
-    expect(settings.hooks.Stop).toEqual([audit('usage', '')]);
-    expect(settings.hooks.SessionEnd).toEqual([audit('usage', '')]);
+    expect(settings.hooks.SubagentStop).toEqual([audit('agent-stopped', '')]);
+    expect(settings.hooks.Stop).toEqual([audit('agent-stopped', '')]);
   });
 
   describe('the pre-tool hook command, run by a shell', () => {
