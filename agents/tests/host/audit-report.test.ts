@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AuditEvent, AuditEventType, AuditResult } from '../../src/hooks/audit-logger.js';
 import { formatSummary, summarizeAudit } from '../../src/host/audit-report.js';
-import type { ModelCall } from '../../src/host/token-usage.js';
+import type { ModelCall, UsageRecord } from '../../src/host/token-usage.js';
 
 let nextId = 0;
 function event(
@@ -54,6 +54,12 @@ function modelCall(input: number, hostAgentId?: string, extra: Partial<ModelCall
   };
 }
 
+/** A usage record of these calls, with `missing` reports lost. */
+const usage = (calls: ModelCall[], missing = 0): UsageRecord => ({
+  calls,
+  gaps: missing > 0 ? [{ missing, timestamp: '2026-12-14T12:00:00.000Z', issueRef: '#87' }] : [],
+});
+
 describe('summarizeAudit', () => {
   it('counts each agent tool calls, failures and refusals', () => {
     const summary = summarizeAudit([
@@ -91,7 +97,7 @@ describe('summarizeAudit', () => {
         event('architect', 'tool.completed', 'success', { tool: 'Write', filePath: '.staging/870/other.md', access: 'write' }),
         event('architect', 'tool.completed', 'success', { tool: 'Read', filePath: 'docs/adr/014.md', access: 'read' }),
       ],
-      [],
+      usage([]),
       { under: '.staging/87' },
     );
 
@@ -106,13 +112,13 @@ describe('summarizeAudit', () => {
         event('coder', 'agent.completed', 'success', { hostAgentId: 'run-2' }),
         event('tester', 'agent.completed', 'success', { hostAgentId: 'run-1' }, { sessionId: 'session-2' }),
       ],
-      [
+      usage([
         modelCall(100),
         modelCall(150),
         modelCall(40, 'run-1'),
         modelCall(60, 'run-2'),
         modelCall(5, 'run-1', { sessionId: 'session-2' }),
-      ],
+      ]),
     );
 
     expect(summary.agents.map((agent) => [agent.agentId, agent.tokens?.total, agent.tokens?.calls, agent.runs])).toEqual([
@@ -124,7 +130,7 @@ describe('summarizeAudit', () => {
   });
 
   it('counts a call from a run no event names as unidentified, so the total is still whole', () => {
-    const summary = summarizeAudit([event('coder', 'agent.completed', 'success', { hostAgentId: 'run-1' })], [modelCall(7, 'run-9')]);
+    const summary = summarizeAudit([event('coder', 'agent.completed', 'success', { hostAgentId: 'run-1' })], usage([modelCall(7, 'run-9')]));
 
     expect(summary.agents.map((agent) => [agent.agentId, agent.tokens?.total])).toEqual([
       ['agent:coder', undefined],
@@ -144,7 +150,7 @@ describe('summarizeAudit', () => {
   it('keeps only the model calls of one issue when asked, even when one session worked on two', () => {
     const summary = summarizeAudit(
       [event('coordinator', 'agent.completed', 'success')],
-      [modelCall(10), modelCall(3, undefined, { issueRef: '#88' })],
+      usage([modelCall(10), modelCall(3, undefined, { issueRef: '#88' })]),
       { issueRef: '#88' },
     );
 
@@ -158,7 +164,7 @@ describe('summarizeAudit', () => {
         event('coder', 'tool.invoked', 'pending', { tool: 'Write' }, { issueRef: '#88' }),
         event('tester', 'tool.invoked', 'pending', { tool: 'Read' }, { issueRef: '#88' }),
       ],
-      [],
+      usage([]),
       { issueRef: '#88' },
     );
 
@@ -177,7 +183,7 @@ describe('formatSummary', () => {
           event('coder', 'tool.invoked', 'pending', { tool: 'Write' }),
           event('coder', 'tool.completed', 'success', { tool: 'Write', filePath: 'src/a.ts', access: 'write' }),
         ],
-        [modelCall(42)],
+        usage([modelCall(42)]),
       ),
     );
 
@@ -186,6 +192,40 @@ describe('formatSummary', () => {
     expect(text).toContain('written: src/a.ts');
     expect(text).toContain('tokens:  42 (input 42');
     expect(text).toContain('all agents: 42');
+    expect(text).not.toContain('INCOMPLETE');
+  });
+
+  it('marks a total as too low when a run of the agent has no token use recorded', () => {
+    const summary = summarizeAudit(
+      [
+        event('coder', 'agent.completed', 'success', { hostAgentId: 'run-1' }),
+        event('coder', 'agent.completed', 'success', { hostAgentId: 'run-2' }, { sessionId: 'session-2' }),
+      ],
+      usage([modelCall(42, 'run-1')]),
+    );
+
+    expect(summary.agents[0]).toMatchObject({ runs: 1, runsNotRecorded: 1 });
+    expect(formatSummary(summary)).toContain('1 model calls) over 1 run; 1 more not recorded\n');
+    expect(formatSummary(summary)).toContain('INCOMPLETE, the figures above are too low: agent runs with no token use recorded: 1\n');
+  });
+
+  it('marks a total as too low when the launcher lost some reports, for the issue they belong to', () => {
+    const events = [event('coder', 'agent.completed', 'success')];
+    const record = usage([modelCall(42)], 3);
+
+    expect(formatSummary(summarizeAudit(events, record))).toContain('too low: reports of token use that could not be kept: 3\n');
+    expect(summarizeAudit(events, record, { issueRef: '#87' }).reportsLost).toBe(3);
+    expect(summarizeAudit(events, record, { issueRef: '#88' }).reportsLost).toBe(0);
+  });
+
+  it('does not call a run unrecorded because its calls went to another issue', () => {
+    const summary = summarizeAudit(
+      [event('coder', 'agent.completed', 'success')],
+      usage([modelCall(42, undefined, { issueRef: '#88' })]),
+      { issueRef: '#87' },
+    );
+
+    expect(summary.agents[0]).toMatchObject({ runs: 0, runsNotRecorded: 0 });
   });
 
   it('says so when there is nothing', () => {

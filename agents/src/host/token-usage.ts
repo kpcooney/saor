@@ -13,6 +13,9 @@
  * host's id for a sub-agent's run, and nothing for the main session. Which
  * agent that run was is in the audit events, which carry the same id.
  * ./audit-report.ts joins the two.
+ *
+ * What was reported and could not be kept is recorded too, as a {@link UsageGap},
+ * so that a total that is too low says so.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
@@ -55,6 +58,21 @@ export interface ModelCall {
   readonly cacheRead: number;
 }
 
+/** Model calls that were reported during a session and are missing from the record. */
+export interface UsageGap {
+  /** How many reports were lost. Each may have held several calls, so this is a minimum. */
+  readonly missing: number;
+  readonly timestamp: string;
+  /** The issue named by the branch checked out when the session ended. */
+  readonly issueRef?: string;
+}
+
+/** Everything recorded about a project's token use. */
+export interface UsageRecord {
+  readonly calls: readonly ModelCall[];
+  readonly gaps: readonly UsageGap[];
+}
+
 /** Add one model call to a total. */
 export function addModelCall(totals: TokenTotals, call: ModelCall): TokenTotals {
   return addTokens(totals, { ...call, total: 0, calls: 1 });
@@ -71,41 +89,56 @@ export function addTokens(a: TokenTotals, b: TokenTotals): TokenTotals {
 
 /** Append one model call to a project's record. */
 export function recordModelCall(projectRoot: string, call: ModelCall, now: Date): void {
-  const directory = join(projectRoot, USAGE_DIRECTORY);
-  mkdirSync(directory, { recursive: true });
-  appendJsonLine(auditFileFor(directory, now), JSON.stringify(call));
+  appendUsage(projectRoot, call, now);
 }
 
-/** Every model call recorded in a project, each once. A line that is not a record is skipped. */
-export function readModelCalls(projectRoot: string): ModelCall[] {
+/** Record that a project's total is too low, and by how many reports. */
+export function recordUsageGap(projectRoot: string, gap: UsageGap, now: Date): void {
+  appendUsage(projectRoot, gap, now);
+}
+
+function appendUsage(projectRoot: string, record: ModelCall | UsageGap, now: Date): void {
+  const directory = join(projectRoot, USAGE_DIRECTORY);
+  mkdirSync(directory, { recursive: true });
+  appendJsonLine(auditFileFor(directory, now), JSON.stringify(record));
+}
+
+/** Every model call recorded in a project, each once, and every gap. A line that is neither is skipped. */
+export function readUsage(projectRoot: string): UsageRecord {
   const directory = join(projectRoot, USAGE_DIRECTORY);
   if (!existsSync(directory)) {
-    return [];
+    return { calls: [], gaps: [] };
   }
   const calls = new Map<string, ModelCall>();
+  const gaps: UsageGap[] = [];
   for (const name of readdirSync(directory).filter((each) => each.endsWith('.jsonl')).sort()) {
     for (const line of readFileSync(join(directory, name), 'utf8').split('\n')) {
-      const call = parseModelCall(line);
-      if (call !== undefined) {
-        calls.set(call.id, call);
+      const record = parseUsage(line);
+      if (record !== undefined && 'missing' in record) {
+        gaps.push(record);
+      } else if (record !== undefined) {
+        calls.set(record.id, record);
       }
     }
   }
-  return [...calls.values()];
+  return { calls: [...calls.values()], gaps };
 }
 
-function parseModelCall(line: string): ModelCall | undefined {
+function parseUsage(line: string): ModelCall | UsageGap | undefined {
   try {
     const value: unknown = JSON.parse(line);
     if (typeof value !== 'object' || value === null) {
       return undefined;
     }
     const record = value as Record<string, unknown>;
-    const isRecord =
+    if (typeof record['missing'] === 'number') {
+      return value as UsageGap;
+    }
+    const isCall =
       typeof record['id'] === 'string' &&
       typeof record['sessionId'] === 'string' &&
       ['input', 'output', 'cacheCreation', 'cacheRead'].every((key) => typeof record[key] === 'number');
-    return isRecord ? (value as ModelCall) : undefined;
+    return isCall ? (value as ModelCall) : undefined;
   } catch {
     return undefined;
   }

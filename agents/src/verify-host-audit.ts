@@ -104,8 +104,8 @@ async function runSession(project: LiveProject): Promise<TokenTotals | undefined
   if (result.exitCode !== 0) {
     console.log(`WARN  the session exited with status ${String(result.exitCode)}: ${result.output.trim().slice(-200)}\n`);
   }
-  if (result.recordingError !== undefined) {
-    console.log(`WARN  some token use was not recorded: ${result.recordingError}\n`);
+  if (result.reportsLost > 0) {
+    console.log(`WARN  ${result.reportsLost} reports of token use were not kept: ${result.recordingError ?? 'they could not be read'}\n`);
   }
   return hostReportedTotals(result.output);
 }
