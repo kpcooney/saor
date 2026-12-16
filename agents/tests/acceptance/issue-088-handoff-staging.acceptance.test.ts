@@ -1,0 +1,229 @@
+/**
+ * agents/tests/acceptance/issue-088-handoff-staging.acceptance.test.ts
+ *
+ * Acceptance: issue #88 — the reference handoff format and the staging
+ * directory (ADR-014).
+ *
+ * Definition of done: the format and the rule are documented where the agent
+ * definitions reference them; a staging directory is created, used and
+ * cleared in a sample task; nothing database-backed is built.
+ *
+ * The sample task here runs on a real project with the layer installed. The
+ * tool calls are the hook inputs a host sends; the scope check and the audit
+ * hook are run on each as a host runs them, and the files are really written.
+ * Whether a model writes its briefs in the format is not something this can
+ * show; the live check (src/verify-host-handoff.ts) reports it.
+ */
+
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { runAuditHook } from '../../src/host/audit-hook-runner.js';
+import { formatSummary, summarizeProject } from '../../src/host/audit-report.js';
+import { installHostLayer } from '../../src/host/install.js';
+import { runScopeCheck } from '../../src/host/scope-check-runner.js';
+import { closeStaging, listStaging, openStaging } from '../../src/host/staging.js';
+import { createHostProject, type HostProject } from '../support/host-project.js';
+
+const SOURCE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'host');
+const HANDOFF_STANDARD = '.saor/standards/process-standards/handoff-format.md';
+const ISSUE = '88';
+
+const BRIEF = [
+  '## Task',
+  'Change the answer to 42. Issue #88.',
+  '## Boundaries',
+  'In: src/app.ts. Out: the tests.',
+  '## Done when',
+  '- src/app.ts exports 42.',
+  '## Pointers',
+  '- `.staging/88/design.md` — the design to implement',
+  '- `src/app.ts` — the file to change',
+].join('\n');
+
+const REPLY = '## Status\ndone\n\n## Pointers\n- `src/app.ts` — the change';
+
+describe('#88 handoff format and staging directory', () => {
+  let project: HostProject;
+  let toolUse = 0;
+
+  beforeEach(() => {
+    project = createHostProject({ ignoreLayerState: true });
+    installHostLayer({
+      projectRoot: project.root,
+      projectId: 'sample',
+      scopeCheckProgram: join(SOURCE, 'scope-check.ts'),
+      auditHookProgram: join(SOURCE, 'audit-hook.ts'),
+    });
+    toolUse = 0;
+  });
+
+  afterEach(() => {
+    project?.remove();
+  });
+
+  /**
+   * One tool call as a host reports it. A write the scope check allows is
+   * really made. Returns whether the call ran.
+   */
+  async function call(agent: string, toolName: string, toolInput: Record<string, unknown>, response: unknown = { ok: true }): Promise<boolean> {
+    toolUse += 1;
+    const input = {
+      hook_event_name: 'PreToolUse',
+      session_id: 'session-1',
+      cwd: project.root,
+      agent_type: agent,
+      ...(agent === 'coordinator' ? {} : { agent_id: `run-${agent}` }),
+      tool_name: toolName,
+      tool_input: toolInput,
+      tool_use_id: `toolu_${toolUse}`,
+    };
+    const stdin = JSON.stringify(input);
+    await runAuditHook({ argv: ['tool-invoked'], stdin, environment: project.environment });
+    const scope = await runScopeCheck({ argv: ['pre-tool'], stdin, environment: project.environment });
+    if (scope.stdout.includes('"permissionDecision":"deny"')) {
+      return false;
+    }
+    if (toolName === 'Write') {
+      project.write(String(toolInput['relative']), String(toolInput['content']));
+    }
+    await runAuditHook({
+      argv: ['tool-completed'],
+      stdin: JSON.stringify({ ...input, hook_event_name: 'PostToolUse', tool_response: response }),
+      environment: project.environment,
+    });
+    return true;
+  }
+
+  const write = (agent: string, relative: string, content = 'x'): Promise<boolean> =>
+    call(agent, 'Write', { file_path: project.pathOf(relative), relative, content });
+  const read = (agent: string, relative: string): Promise<boolean> => call(agent, 'Read', { file_path: project.pathOf(relative) });
+
+  it('documents the format and the rule in a standard every agent definition points to', () => {
+    const standard = project.read(HANDOFF_STANDARD);
+
+    expect(standard).toContain('Briefs carry direction and pointers. Documents carry content. Nothing is stated in both places.');
+    for (const heading of ['## Task', '## Boundaries', '## Done when', '## Pointers', '## Status']) {
+      expect(standard).toContain(heading);
+    }
+    expect(standard).toContain('.staging/<issue-number>/');
+    for (const name of ['coordinator', 'architect', 'coder', 'tester']) {
+      expect(project.read(`.claude/agents/${name}.md`)).toContain(`\`${HANDOFF_STANDARD}\``);
+    }
+  });
+
+  it('tells every agent where a task working material goes', () => {
+    for (const name of ['coordinator', 'architect', 'coder', 'tester']) {
+      expect(project.read(`.claude/agents/${name}.md`)).toContain('`.staging/<issue-number>/`');
+    }
+  });
+
+  it('creates, uses and clears a staging directory in a sample task', async () => {
+    // Created.
+    expect(openStaging(project.root, ISSUE)).toBe('.staging/88');
+
+    // Used: the architect writes its design there, the coder reads it and
+    // implements, and the hand-offs between them point to it.
+    await call('coordinator', 'Agent', { subagent_type: 'architect', prompt: BRIEF });
+    expect(await write('architect', '.staging/88/design.md', '# Design\nReturn 42.\n')).toBe(true);
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { content: [{ type: 'text', text: REPLY }] });
+    expect(await read('coder', '.staging/88/design.md')).toBe(true);
+    expect(await write('coder', 'src/app.ts', 'export const answer = 42;\n')).toBe(true);
+    expect(await write('coder', '.staging/88/notes.md', 'Tried a constant first.\n')).toBe(true);
+
+    const summary = summarizeProject(project.root, { under: '.staging/88' });
+    const activity = Object.fromEntries(summary.agents.map((agent) => [agent.agentId, agent]));
+    expect(activity['agent:architect']).toMatchObject({ filesWritten: ['.staging/88/design.md'] });
+    expect(activity['agent:coder']).toMatchObject({ filesRead: ['.staging/88/design.md'], filesWritten: ['.staging/88/notes.md'] });
+    expect(listStaging(project.root, ISSUE)).toEqual(['design.md', 'notes.md']);
+
+    // Cleared, and the work it supported is still there.
+    expect(closeStaging(project.root, ISSUE)).toEqual(['design.md', 'notes.md']);
+    expect(existsSync(project.pathOf('.staging/88'))).toBe(false);
+    expect(project.read('src/app.ts')).toBe('export const answer = 42;\n');
+  });
+
+  it('keeps the staging directory out of git', () => {
+    openStaging(project.root, ISSUE);
+    project.write('.staging/88/design.md', '# Design\n');
+
+    expect(project.read('.gitignore').split('\n')).toContain('.staging/');
+    expect(project.git('status', '--porcelain', '--', '.staging')).toBe('');
+  });
+
+  it('lets every specialist write to staging and the coordinator only read it', async () => {
+    openStaging(project.root, ISSUE);
+
+    for (const agent of ['architect', 'coder', 'tester']) {
+      expect(await write(agent, `.staging/88/by-${agent}.md`)).toBe(true);
+    }
+    expect(await write('coordinator', '.staging/88/by-coordinator.md')).toBe(false);
+    expect(await read('coordinator', '.staging/88/by-coder.md')).toBe(true);
+    // Staging does not widen a lane: the architect still cannot write code.
+    expect(await write('architect', 'src/app.ts')).toBe(false);
+  });
+
+  it('records, for each hand-off, whether the brief and the reply carried pointers', async () => {
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { content: [{ type: 'text', text: REPLY }] });
+    await call('coordinator', 'Agent', { subagent_type: 'tester', prompt: 'Please test what the coder did, it changed the answer.' }, 'All good, I wrote some tests.');
+
+    const [first, firstDone, second, secondDone] = project.readAudit().filter((event) => event.action === 'Agent');
+
+    expect(first?.details).toMatchObject({ handoffTo: 'coder', brief: { missingSections: [], pointers: 2, pointersWithReason: 2 } });
+    expect(firstDone?.details).toMatchObject({ handoffTo: 'coder', reply: { status: 'done', pointers: 1 } });
+    expect(second?.details).toMatchObject({ handoffTo: 'tester', brief: { missingSections: ['Task', 'Boundaries', 'Done when', 'Pointers'], pointers: 0 } });
+    expect(secondDone?.details['reply']).toMatchObject({ pointers: 0 });
+    expect((secondDone?.details['reply'] as { status?: string }).status).toBeUndefined();
+
+    expect(summarizeProject(project.root).handoffs).toMatchObject({
+      briefs: 2,
+      completeBriefs: 1,
+      briefPointers: 2,
+      briefPointersWithReason: 2,
+      replies: 2,
+      repliesWithStatus: 1,
+      replyPointers: 1,
+    });
+  });
+
+  it('measures a brief and a reply whole, before either is cut short for the trail', async () => {
+    const longBrief = `${BRIEF}\n\n${'The design says a great deal. '.repeat(40)}`;
+    const longReply = `${REPLY}\n\n${'I did a great many things. '.repeat(40)}`;
+    expect(longBrief.length).toBeGreaterThan(1000);
+
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: longBrief }, { content: [{ type: 'text', text: longReply }] });
+    await call('coordinator', 'Agent', { subagent_type: 'tester', prompt: BRIEF }, REPLY);
+
+    const [invoked, completed] = project.readAudit().filter((event) => event.action === 'Agent');
+    expect((invoked?.details['brief'] as { length: number }).length).toBe(longBrief.length);
+    expect((completed?.details['reply'] as { length: number }).length).toBe(longReply.length);
+    // The trail itself holds the cut text; the measure is what tells a long brief from a short one.
+    expect(String((invoked?.details['parameters'] as { prompt: string }).prompt).length).toBeLessThan(longBrief.length);
+
+    const summary = summarizeProject(project.root);
+    expect(summary.handoffs).toMatchObject({
+      briefCharacters: longBrief.length + BRIEF.length,
+      replyCharacters: longReply.length + REPLY.length,
+    });
+    const text = formatSummary(summary);
+    expect(text).toContain(`handoffs: 2 briefs (2 with every part; 4 pointers, 4 with a reason; ${longBrief.length + BRIEF.length} characters)`);
+    expect(text).toContain(`2 replies (2 with a status; 2 pointers; ${longReply.length + REPLY.length} characters)`);
+  });
+
+  it('leaves the handoffs lines out of a report with no hand-off in it', async () => {
+    await read('coder', 'src/app.ts');
+
+    expect(formatSummary(summarizeProject(project.root))).not.toContain('handoffs:');
+  });
+
+  it('builds nothing database-backed: staging is files and directories only', () => {
+    openStaging(project.root, ISSUE);
+    project.write('.staging/88/design.md', '# Design\n');
+
+    expect(listStaging(project.root, ISSUE)).toEqual(['design.md']);
+    expect(project.read('.staging/88/design.md')).toBe('# Design\n');
+  });
+});

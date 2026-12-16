@@ -67,7 +67,17 @@ A third covers the audit hook (issue #87): one session in which the coordinator 
 npm run build && node dist/verify-host-audit.js
 ```
 
-All three need the `claude` command to be logged in (`claude auth login`).
+A fourth runs a sample task for the handoff format and the staging directory (issue #88): the coordinator is given a small real task, the architect writes a design into the task's staging directory, the coder implements it, and the directory is cleared. How the briefs measure up against the format is reported, not enforced:
+
+```bash
+npm run build && node dist/verify-host-handoff.js
+```
+
+All four need the `claude` command to be logged in (`claude auth login`).
+
+### A task's staging directory
+
+`node dist/host/staging.js open|list|close <project-root> <issue>` creates, lists and clears `.staging/<issue>/`, the git-ignored place for a task's working material. The format of a brief and a reply, and what staging is for, are in [`standards/process-standards/handoff-format.md`](../standards/process-standards/handoff-format.md).
 
 ### Reading the audit trail
 

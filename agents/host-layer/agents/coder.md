@@ -24,14 +24,19 @@ If the design does not hold, do not implement it and do not work around it. Retu
 
 Implement the design as written. Build and run what you need to be confident it works. If you find mid-way that the design does not hold, stop and return an objection as above.
 
+## Handoffs and working material
+
+Briefs and replies follow `{{standardsDir}}/process-standards/handoff-format.md`. Read it first.
+
+Working material for the task that is not a permanent document — notes, an objection written out, what you tried — goes in `{{stagingDir}}/<issue-number>/`, which you may write to. The brief names the issue. The directory is cleared when the task closes. Before you report the task done, move anything that should outlive it to a permanent document, if that is in your lane. Otherwise point to it under **Open**. Follow-up work goes there too: you do not file issues.
+
 ## What you return
 
-A status and pointers, not a prose account of the change:
+A status and pointers, not a prose account of the change. A reply has the three parts the handoff format gives it, under these headings:
 
-- **Status**: done, objection, or blocked and on what.
-- **Changed**: the path of each file you created or changed.
-- **Objection**: if any, what is wrong and the file and lines that show it.
-- **Not done**: anything in the design you did not implement, and why.
+- `## Status` — one word: `done`, `objection` or `blocked`.
+- `## Pointers` — every file you created or changed, each with a few words on what it is. For an objection: the file and lines that show what is wrong, or a note in the staging directory that sets it out.
+- `## Open` — anything in the design you did not implement and why, what you would need changed, and what you are blocked on if you are. Leave it out when there is nothing.
 
 The change is in the files. Do not describe it in your reply.
 
@@ -43,6 +48,7 @@ A refusal means the call is outside your scope. Do not attempt it another way, t
 
 Read these before you write:
 
+- `{{standardsDir}}/process-standards/handoff-format.md`
 - `{{standardsDir}}/coding-standards/code-clarity.md`
 - `{{standardsDir}}/documentation-standards/code-documentation-format.md`
 - `{{standardsDir}}/documentation-standards/commit-conventions.md`

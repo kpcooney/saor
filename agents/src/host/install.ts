@@ -49,6 +49,7 @@ import {
   type ProjectLayerOptions,
 } from './project-layer.js';
 import { isStartedProgram, linkOnTheWayTo, realPathOf } from './real-path.js';
+import { ignoreStaging } from './staging.js';
 import { stateDirectoryOf } from './scope-check-runner.js';
 import { USAGE_DIRECTORY } from './token-usage.js';
 
@@ -153,7 +154,9 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     writeFileSync(absolutePath, content, 'utf8');
   }
   const written = [...files.keys()];
-  if (ignoreLayerState(projectRoot)) {
+  const isLayerStateNewlyIgnored = ignoreLayerState(projectRoot);
+  const isStagingNewlyIgnored = ignoreStaging(projectRoot);
+  if (isLayerStateNewlyIgnored || isStagingNewlyIgnored) {
     written.push('.gitignore');
   }
   return { projectRoot, written, kept };
