@@ -45,13 +45,14 @@ describe('real paths', () => {
     expect(linkOnTheWayTo(root, 'real/inner/new.ts')).toBeUndefined();
   });
 
-  it('knows a started program by its real path, when it or a directory above it is a link', () => {
+  it('knows a started program by its real path, when it or a directory above it is a link, with and without its ending', () => {
     const module = pathToFileURL(join(AGENTS_PACKAGE, 'src/host/real-path.ts')).href;
-    const program = join(root, 'real/program.mts');
+    const program = join(root, 'real/program.js');
     writeFileSync(program, `import { isStartedProgram } from ${JSON.stringify(module)};\nconsole.log(isStartedProgram(import.meta.url), isStartedProgram(${JSON.stringify(module)}));\n`);
-    symlinkSync(program, join(root, 'program-link.mts'));
+    symlinkSync(program, join(root, 'program-link.js'));
+    writeFileSync(join(root, 'real/package.json'), '{"type":"module"}');
 
-    for (const started of [program, join(root, 'link/program.mts'), join(root, 'program-link.mts')]) {
+    for (const started of [program, join(root, 'link/program.js'), join(root, 'program-link.js'), join(root, 'real/program'), join(root, 'link/program')]) {
       expect(execFileSync(process.execPath, [started], { encoding: 'utf8' }).trim()).toBe('true false');
     }
   });

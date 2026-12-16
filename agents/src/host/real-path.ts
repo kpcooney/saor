@@ -62,16 +62,20 @@ export function linkOnTheWayTo(root: string, relativePath: string): string | und
 /**
  * Whether a module is the program Node was started with. Node gives a module
  * its real path and the program its path as typed, so the two are compared
- * only once both are real.
+ * only once both are real. Node also finds `install.js` when started as
+ * `install`, and leaves the name as typed.
  */
 export function isStartedProgram(moduleUrl: string): boolean {
   const program = process.argv[1];
   if (program === undefined) {
     return false;
   }
-  try {
-    return realPathOf(resolve(program)) === realPathOf(fileURLToPath(moduleUrl));
-  } catch {
-    return false;
-  }
+  const module = realPathOf(fileURLToPath(moduleUrl));
+  return [program, `${program}.js`].some((name) => {
+    try {
+      return realPathOf(resolve(name)) === module;
+    } catch {
+      return false;
+    }
+  });
 }

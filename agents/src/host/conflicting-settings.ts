@@ -19,6 +19,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 
 import { HOST_SETTINGS_PATH } from './project-layer.js';
+import { realPathOf } from './real-path.js';
+import { HOOK_INPUT_LOG_VARIABLE, STATE_DIR_VARIABLE } from './scope-check-runner.js';
 
 /** The host's per-person settings file for a project. It takes precedence over the shared one. */
 export const HOST_LOCAL_SETTINGS_PATH = '.claude/settings.local.json';
@@ -56,10 +58,19 @@ export function findConflictingSettings(
     report('sandbox.excludedCommands', 'runs the commands it lists outside the sandbox');
   }
   for (const entry of asStrings(asRecord(sandbox['filesystem'])['allowWrite'])) {
-    const allowed = resolveSandboxPath(entry, context.projectRoot);
-    if (context.reliedOnPaths.some((path) => contains(allowed, path) || contains(path, allowed))) {
+    const allowed = spellingsOf(resolveSandboxPath(entry, context.projectRoot));
+    const reliedOn = context.reliedOnPaths.flatMap(spellingsOf);
+    if (allowed.some((one) => reliedOn.some((path) => contains(one, path) || contains(path, one)))) {
       report('sandbox.filesystem.allowWrite', `lets the shell write to files the scope check relies on ("${entry}")`);
     }
+  }
+
+  const environment = asRecord(settings['env']);
+  if (environment[STATE_DIR_VARIABLE] !== undefined) {
+    report(`env.${STATE_DIR_VARIABLE}`, 'moves the records the scope check compares against, which the shell must not be able to write');
+  }
+  if (environment[HOOK_INPUT_LOG_VARIABLE] !== undefined) {
+    report(`env.${HOOK_INPUT_LOG_VARIABLE}`, 'copies every tool call, secrets included, to a file');
   }
 
   // The merge overwrites these three in the shared file. The local file is
@@ -78,9 +89,27 @@ export function findConflictingSettings(
   return conflicts;
 }
 
-/** A sandbox path as the host reads it in a project's settings, without a trailing `/**`. */
+/**
+ * A path as written, and the path it really names where that can be found.
+ * Both count: a write to either can replace what is there.
+ */
+function spellingsOf(path: string): string[] {
+  try {
+    return [path, realPathOf(path)];
+  } catch {
+    return [path];
+  }
+}
+
+/**
+ * A sandbox path as the host reads it in a project's settings. From the first
+ * part with a wildcard on it is left out, so the directory the pattern starts
+ * in stands for everything it could match.
+ */
 function resolveSandboxPath(entry: string, projectRoot: string): string {
-  const path = entry.replace(/\/\*\*?$/, '/');
+  const parts = entry.split('/');
+  const wildcard = parts.findIndex((part) => /[*?[{]/.test(part));
+  const path = wildcard < 0 ? entry : `${parts.slice(0, wildcard).join('/')}${wildcard === 0 ? '' : '/'}`;
   if (path === '~' || path.startsWith('~/')) {
     return resolve(homedir(), `.${path.slice(1)}`);
   }
@@ -88,7 +117,7 @@ function resolveSandboxPath(entry: string, projectRoot: string): string {
 }
 
 /** Whether `inner` is `outer` or somewhere below it. */
-function contains(outer: string, inner: string): boolean {
+export function contains(outer: string, inner: string): boolean {
   const path = relative(outer, inner);
   return path !== '..' && !path.startsWith('../') && !isAbsolute(path);
 }
