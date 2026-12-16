@@ -99,4 +99,36 @@ describe('staging directory', () => {
     expect(existsSync(join(outside, '88'))).toBe(false);
     rmSync(outside, { recursive: true, force: true });
   });
+
+  it('refuses to open or list an issue directory that is a link', () => {
+    mkdirSync(join(root, 'elsewhere'));
+    mkdirSync(join(root, '.staging'));
+    symlinkSync(join(root, 'elsewhere'), join(root, '.staging/88'));
+
+    expect(() => openStaging(root, '88')).toThrow('.staging/88 is a symbolic link');
+    expect(() => listStaging(root, '88')).toThrow('.staging/88 is a symbolic link');
+  });
+
+  it('lists a link in the directory as itself, and removes it without touching what it leads to', () => {
+    openStaging(root, '88');
+    mkdirSync(join(root, 'elsewhere'));
+    writeFileSync(join(root, 'elsewhere/precious.md'), 'keep');
+    symlinkSync(join(root, 'elsewhere'), join(root, '.staging/88/out'));
+    symlinkSync('.', join(root, '.staging/88/loop'));
+
+    expect(listStaging(root, '88')).toEqual(['loop', 'out']);
+    expect(closeStaging(root, '88')).toEqual(['loop', 'out']);
+    expect(existsSync(join(root, '.staging/88'))).toBe(false);
+    expect(readFileSync(join(root, 'elsewhere/precious.md'), 'utf8')).toBe('keep');
+  });
+
+  it('does not write .gitignore through a link, and creates nothing', () => {
+    writeFileSync(join(root, 'shared-ignore'), 'node_modules/\n');
+    rmSync(join(root, '.gitignore'), { force: true });
+    symlinkSync('shared-ignore', join(root, '.gitignore'));
+
+    expect(() => openStaging(root, '88')).toThrow('.gitignore is a symbolic link');
+    expect(readFileSync(join(root, 'shared-ignore'), 'utf8')).toBe('node_modules/\n');
+    expect(existsSync(join(root, '.staging'))).toBe(false);
+  });
 });

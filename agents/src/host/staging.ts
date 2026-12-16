@@ -15,16 +15,18 @@
  *     node dist/host/staging.js close <project-root> <issue>
  *
  * `close` removes the directory and prints what was in it. Promoting anything
- * that should outlive the task — a decision to an ADR, follow-up work to an
- * issue — is done before it, by an agent; this program cannot tell whether it
- * was, which is why it says what it removed.
+ * that should outlive the task is settled before it: agents move decisions to
+ * an ADR, and the person decides which proposed follow-ups become issues. This
+ * program cannot tell whether that was done, which is why it says what it
+ * removed.
  *
  * See standards/process-standards/handoff-format.md.
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+
+import { isStartedProgram, linkOnTheWayTo } from './real-path.js';
 
 /** Where staging directories are kept, relative to the project root. */
 export const STAGING_DIRECTORY = '.staging';
@@ -44,22 +46,33 @@ export function stagingPathFor(issue: string): string {
 export function openStaging(projectRoot: string, issue: string): string {
   const relativePath = stagingPathFor(issue);
   const root = realpathSync(resolve(projectRoot));
-  refuseSymlink(join(root, STAGING_DIRECTORY));
-  mkdirSync(join(root, relativePath), { recursive: true });
+  refuseLink(root, relativePath);
   ignoreStaging(root);
+  mkdirSync(join(root, relativePath), { recursive: true });
   return relativePath;
 }
 
-/** The files in an issue's staging directory, relative to it, sorted. Empty when there is none. */
+/**
+ * The files in an issue's staging directory, relative to it, sorted. Empty
+ * when there is none. A symbolic link is listed as itself and not followed:
+ * what it leads to is not in the directory.
+ */
 export function listStaging(projectRoot: string, issue: string): string[] {
-  const directory = join(realpathSync(resolve(projectRoot)), stagingPathFor(issue));
+  const root = realpathSync(resolve(projectRoot));
+  const relativePath = stagingPathFor(issue);
+  refuseLink(root, relativePath);
+  const directory = join(root, relativePath);
   if (!existsSync(directory)) {
     return [];
   }
-  return readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => join(entry.parentPath, entry.name).slice(directory.length + 1).split('\\').join('/'))
-    .sort();
+  return filesIn(directory).sort();
+}
+
+/** Every file under a directory. Walked here because Node's own recursive listing follows links. */
+function filesIn(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? filesIn(join(directory, entry.name)).map((path) => `${entry.name}/${path}`) : [entry.name],
+  );
 }
 
 /**
@@ -68,16 +81,14 @@ export function listStaging(projectRoot: string, issue: string): string[] {
  */
 export function closeStaging(projectRoot: string, issue: string): string[] {
   const root = realpathSync(resolve(projectRoot));
-  const directory = join(root, stagingPathFor(issue));
-  refuseSymlink(join(root, STAGING_DIRECTORY));
-  refuseSymlink(directory);
   const removed = listStaging(root, issue);
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(join(root, stagingPathFor(issue)), { recursive: true, force: true });
   return removed;
 }
 
 /** Make sure git ignores `.staging/`. Returns whether `.gitignore` was changed. */
 export function ignoreStaging(projectRoot: string): boolean {
+  refuseLink(projectRoot, '.gitignore');
   const path = join(projectRoot, '.gitignore');
   const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const entry = `${STAGING_DIRECTORY}/`;
@@ -88,10 +99,11 @@ export function ignoreStaging(projectRoot: string): boolean {
   return true;
 }
 
-/** A staging path that is a link could send a create or a remove somewhere else. */
-function refuseSymlink(path: string): void {
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-    throw new Error(`${path} is a symbolic link; refusing to use it as a staging directory`);
+/** A path that goes through a link could send a create, a write or a remove somewhere else. */
+function refuseLink(root: string, relativePath: string): void {
+  const link = linkOnTheWayTo(root, relativePath);
+  if (link !== undefined) {
+    throw new Error(`${link} is a symbolic link; refusing to go through it`);
   }
 }
 
@@ -117,6 +129,6 @@ function main(argv: readonly string[]): void {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isStartedProgram(import.meta.url)) {
   main(process.argv.slice(2));
 }

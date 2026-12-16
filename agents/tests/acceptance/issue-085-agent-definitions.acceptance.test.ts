@@ -16,7 +16,7 @@
  * program is run against them exactly as a host's hook would run it.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -215,6 +215,33 @@ describe('#85 agent definitions', () => {
     expect(result.kept).toContain('.saor/standards/coding-standards/code-clarity.md');
     const hooks = (JSON.parse(project.read('.claude/settings.json')) as { hooks: { PreToolUse: unknown[] } }).hooks;
     expect(hooks.PreToolUse).toHaveLength(2);
+  });
+
+  it.each([
+    ['.claude', '.claude'],
+    ['.claude/agents/coder.md', '.claude/agents/coder.md'],
+    ['.sdlc', '.sdlc'],
+    ['.saor/standards', '.saor/standards'],
+    ['.gitignore', '.gitignore'],
+  ])('refuses to write through a link at %s, whether it leads outside the project or stays in it', (at, named) => {
+    for (const target of ['outside', 'inside', 'nowhere'] as const) {
+      const fresh = createHostProject();
+      const outside = createHostProject();
+      try {
+        rmSync(fresh.pathOf(at), { recursive: true, force: true });
+        mkdirSync(dirname(fresh.pathOf(at)), { recursive: true });
+        const targets = { outside: outside.pathOf('src'), inside: fresh.pathOf('src'), nowhere: fresh.pathOf('gone') };
+        symlinkSync(targets[target], fresh.pathOf(at));
+        const before = readdirSync(fresh.root, { recursive: true });
+
+        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`through a symbolic link. Nothing was installed.\n  - ${named}\n`);
+        expect(readdirSync(fresh.root, { recursive: true })).toEqual(before);
+        expect(outside.git('status', '--porcelain')).toBe('');
+      } finally {
+        fresh.remove();
+        outside.remove();
+      }
+    }
   });
 
   it.each(['.claude/settings.json', '.claude/settings.local.json'])(

@@ -57,6 +57,7 @@ import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } 
 import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
 import { isSecretName, MASK, maskSecrets, MAX_MASKED_LENGTH } from './mask-secrets.js';
+import { realPathOf } from './real-path.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
 export const AUDIT_HOOK_MODES = ['tool-invoked', 'tool-completed', 'agent-stopped'] as const;
@@ -215,7 +216,11 @@ function hostDetails(input: HookInput): Record<string, unknown> {
   };
 }
 
-/** The file a file tool names, relative to the project, and what the tool does to it. */
+/**
+ * The file a file tool names, relative to the project, and what the tool does
+ * to it. It is the file the path really names, as in the scope check: the
+ * project may be open under a path that goes through a symbolic link.
+ */
 function fileAccessOf(
   toolName: string,
   toolInput: unknown,
@@ -228,9 +233,9 @@ function fileAccessOf(
   if (access === undefined || typeof named !== 'string' || named.length === 0) {
     return {};
   }
-  const absolute = isAbsolute(named) ? named : resolve(cwd, named);
+  const absolute = whereItReallyIs(resolve(cwd, named));
   const inProject = relative(projectRoot, absolute);
-  // A path outside the project is kept as given: it is still what was touched.
+  // A path outside the project is kept whole: it is still what was touched.
   const filePath = inProject.startsWith('..') || isAbsolute(inProject) ? absolute : inProject.split('\\').join('/');
   return { filePath, access };
 }
@@ -269,6 +274,15 @@ function textOf(response: unknown): string {
     return textOf(record['text'] ?? record['content'] ?? record['result'] ?? '');
   }
   return '';
+}
+
+/** The real path, or the path as given for a link that leads nowhere: that is still worth recording. */
+function whereItReallyIs(absolutePath: string): string {
+  try {
+    return realPathOf(absolutePath);
+  } catch {
+    return absolutePath;
+  }
 }
 
 /** Why a completed tool call failed, or `undefined` when it did not. */

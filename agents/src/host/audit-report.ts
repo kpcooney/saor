@@ -25,11 +25,11 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import type { AuditEvent } from '../hooks/audit-logger.js';
 
 import { AUDIT_DIRECTORY } from './jsonl-audit-logger.js';
+import { isStartedProgram } from './real-path.js';
 import { addModelCall, addTokens, NO_TOKENS, readUsage, type TokenTotals, type UsageRecord } from './token-usage.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
@@ -311,6 +311,6 @@ function main(argv: readonly string[]): void {
   process.stdout.write(argv.includes('--json') ? `${JSON.stringify(summary, null, 2)}\n` : formatSummary(summary));
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isStartedProgram(import.meta.url)) {
   main(process.argv.slice(2));
 }
