@@ -183,6 +183,20 @@ describe('scope-check program', () => {
       ]);
     });
 
+    it('masks a secret in the command it records, whether the change was seen or could not be checked', async () => {
+      const command = 'PASSWORD=hunter2 ./run; echo x > tests/app.test.ts';
+      await after(command);
+      await before(command);
+      project.write('tests/app.test.ts', 'x\n');
+      await after(command);
+
+      const recorded = project.readAudit();
+      expect(recorded.map((event) => event.details['detection'])).toEqual(['unchecked', 'working-tree-diff']);
+      for (const event of recorded) {
+        expect(event.details['command']).toBe('PASSWORD=[redacted] ./run; echo x > tests/app.test.ts');
+      }
+    });
+
     it('reports a command whose record was deleted while it ran', async () => {
       await before('rm records; echo x > tests/app.test.ts');
       for (const path of recordPaths()) {
