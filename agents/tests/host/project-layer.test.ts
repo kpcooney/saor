@@ -28,6 +28,7 @@ import {
   renderAgentDefinition,
   type ProjectLayerOptions,
 } from '../../src/host/project-layer.js';
+import { hostSandboxSettings, macBuildAccess } from '../../src/host/sandbox-settings.js';
 
 const TEMPLATES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'host-layer', 'agents');
 const NOW = new Date('2026-12-14T12:00:00.000Z');
@@ -270,5 +271,30 @@ describe('host settings', () => {
     expect(merged.hooks.PreToolUse).toHaveLength(3);
     expect(merged.permissions.deny[0]).toBe('Read(./secrets/**)');
     expect(merged.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/elsewhere', '/project/.sdlc']));
+  });
+
+  it('adds what build tools need to what the project opens, and keeps a refusal of local ports', () => {
+    const layer = { ...settings, sandbox: hostSandboxSettings('/project', macBuildAccess(501, '/temp')) };
+    const existing = {
+      sandbox: {
+        filesystem: { allowWrite: ['/cache'] },
+        network: { allowedDomains: ['example.com'], allowLocalBinding: false, allowUnixSockets: ['/own.sock'] },
+      },
+    };
+    const once = mergeHostSettings(existing, layer);
+
+    expect(mergeHostSettings(once, layer)).toEqual(once);
+    expect(once).toMatchObject({
+      sandbox: {
+        filesystem: { allowWrite: ['/cache', '/temp', '/private/tmp/tsx-501'] },
+        network: {
+          allowedDomains: ['example.com'],
+          allowLocalBinding: false,
+          allowUnixSockets: ['/own.sock', '/private/tmp/claude-501', '/private/tmp/tsx-501'],
+          allowMachLookup: ['com.apple.FSEvents'],
+        },
+      },
+    });
+    expect(mergeHostSettings({}, layer)).toMatchObject({ sandbox: { network: { allowLocalBinding: true } } });
   });
 });

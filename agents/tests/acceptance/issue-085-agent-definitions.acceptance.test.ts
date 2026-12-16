@@ -277,7 +277,7 @@ describe('#85 agent definitions', () => {
     }
   });
 
-  it('refuses a project that holds its programs or its state directory', () => {
+  it('refuses programs or a state directory the shell can write to', () => {
     const fresh = createHostProject();
     const stateDirectory = process.env[STATE_DIR_VARIABLE];
     try {
@@ -289,6 +289,14 @@ describe('#85 agent definitions', () => {
       process.env[STATE_DIR_VARIABLE] = fresh.pathOf('.state');
       expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`  - ${fresh.pathOf('.state')}\n`);
       expect(existsSync(fresh.pathOf('.claude/agents'))).toBe(false);
+
+      if (process.platform === 'darwin') {
+        // Build tools write to the per-user temporary directory, so the shell may too.
+        process.env[STATE_DIR_VARIABLE] = `${fresh.root}-state`;
+        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(
+          `in a temporary directory, where the shell can write to them. Nothing was installed.\n  - ${fresh.root}-state\n`,
+        );
+      }
     } finally {
       if (stateDirectory === undefined) {
         delete process.env[STATE_DIR_VARIABLE];

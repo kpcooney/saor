@@ -271,7 +271,9 @@ function shellQuote(value: string): string {
  * and the layer's added after them, once. The sandbox block is the layer's:
  * a project setting that left the shell unsandboxed would undo the scope
  * check, so those keys are overwritten, and the project's own `denyWrite`
- * entries are kept beside the layer's.
+ * entries are kept beside the layer's. What the layer opens for build tools is
+ * added to what the project opens, except that a project that refuses local
+ * ports keeps its refusal.
  */
 export function mergeHostSettings(
   existing: Readonly<Record<string, unknown>>,
@@ -285,13 +287,28 @@ export function mergeHostSettings(
 
   const existingSandbox = asRecord(existing['sandbox']);
   const existingFilesystem = asRecord(existingSandbox['filesystem']);
+  const existingNetwork = asRecord(existingSandbox['network']);
+  const { network } = layer.sandbox;
   const sandbox = {
     ...existingSandbox,
     ...layer.sandbox,
     filesystem: {
       ...existingFilesystem,
       denyWrite: unionBy([...asArray(existingFilesystem['denyWrite']), ...layer.sandbox.filesystem.denyWrite]),
+      ...(layer.sandbox.filesystem.allowWrite !== undefined
+        ? { allowWrite: unionBy([...asArray(existingFilesystem['allowWrite']), ...layer.sandbox.filesystem.allowWrite]) }
+        : {}),
     },
+    ...(network !== undefined
+      ? {
+          network: {
+            allowLocalBinding: network.allowLocalBinding,
+            ...existingNetwork,
+            allowUnixSockets: unionBy([...asArray(existingNetwork['allowUnixSockets']), ...network.allowUnixSockets]),
+            allowMachLookup: unionBy([...asArray(existingNetwork['allowMachLookup']), ...network.allowMachLookup]),
+          },
+        }
+      : {}),
   };
 
   const existingPermissions = asRecord(existing['permissions']);

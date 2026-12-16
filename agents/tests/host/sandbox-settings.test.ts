@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { isLayerStatePath } from '../../src/hooks/scope-enforcement.js';
 import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { AUDIT_DIRECTORY } from '../../src/host/jsonl-audit-logger.js';
-import { hostSandboxSettings, SHELL_WRITE_DENIED_PATHS } from '../../src/host/sandbox-settings.js';
+import { hostSandboxSettings, macBuildAccess, SHELL_WRITE_DENIED_PATHS } from '../../src/host/sandbox-settings.js';
 
 describe('host sandbox settings', () => {
   it('refuses to run the shell outside the sandbox', () => {
@@ -33,6 +33,31 @@ describe('host sandbox settings', () => {
     ]);
     expect(IDENTITY_REGISTRY_PATH.startsWith('.sdlc/')).toBe(true);
     expect(AUDIT_DIRECTORY.startsWith('.sdlc/')).toBe(true);
+  });
+
+  it('opens on macOS what build tools need, and no more', () => {
+    expect(hostSandboxSettings('/project', macBuildAccess(501, '/private/var/folders/ab/T'))).toEqual({
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        denyWrite: SHELL_WRITE_DENIED_PATHS.map((path) => `/project/${path}`),
+        allowWrite: ['/private/var/folders/ab/T', '/private/tmp/tsx-501'],
+      },
+      network: {
+        allowLocalBinding: true,
+        // Not the per-user temporary directory: other programs keep their control sockets there.
+        allowUnixSockets: ['/private/tmp/claude-501', '/private/tmp/tsx-501'],
+        allowMachLookup: ['com.apple.FSEvents'],
+      },
+    });
+  });
+
+  it('opens nothing where that has not been tried', () => {
+    const settings = hostSandboxSettings('/project', null);
+
+    expect(Object.keys(settings.filesystem)).toEqual(['denyWrite']);
+    expect(settings).not.toHaveProperty('network');
   });
 
   it('denies the shell nothing a file tool is allowed to write', () => {

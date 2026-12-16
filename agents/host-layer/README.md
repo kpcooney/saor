@@ -22,7 +22,36 @@ It writes, inside the project:
 
 The install stops, names the setting and writes nothing if `.claude/settings.json` or `.claude/settings.local.json` already holds one that would switch the protection off: `disableAllHooks`, `sandbox.excludedCommands`, an `allowWrite` that reaches the scope check's own files (this package and its dependencies, or its state directory), an `env` entry that moves its state directory or copies its input, or a local override that turns the sandbox off. It does not look at your own `~/.claude/settings.json`.
 
-It also stops if a file the layer writes or relies on is, or is reached through, a symbolic link, and names the link. And it stops if this package or the state directory is inside the project: the shell can write there.
+It also stops if a file the layer writes or relies on is, or is reached through, a symbolic link, and names the link. And it stops if this package or the state directory is inside the project or the per-user temporary directory: the shell can write there.
+
+## Build tools and the sandbox
+
+Every shell command an agent runs is in the host's sandbox. It can write to the project and to temporary directories. It reaches an internet address only if you approve it, or if the host does so for you: in `bypassPermissions` mode the host approves every one, so do not use that mode to keep agents offline. On macOS the installer also allows what ordinary build tools need and the host refuses by default: local ports, Unix sockets in two temporary directories, file-change events, and the per-user temporary directory. Linux and Windows have not been tried.
+
+**What that costs.** The host has one switch for all local ports. A command can therefore reach anything listening on this machine, including a program running outside the sandbox that would act on its behalf, such as a development server or a build daemon you started. It can also write to other programs' temporary files. To refuse local ports in a project, set `sandbox.network.allowLocalBinding` to `false` in its `.claude/settings.json`; the installer keeps that.
+
+**What works as installed**: Node tools, with the project's packages already installed.
+
+**Gradle** needs a home of its own. The usual `~/.gradle` holds scripts that run outside the sandbox, so do not allow writes to it. Make a directory outside the project, copy `~/.gradle/wrapper` into it, and add to `.claude/settings.local.json`:
+
+```json
+{
+  "env": {
+    "JAVA_HOME": "<output of /usr/libexec/java_home>",
+    "GRADLE_USER_HOME": "<the new directory>",
+    "GRADLE_RO_DEP_CACHE": "<your home directory>/.gradle/caches"
+  },
+  "sandbox": { "filesystem": { "allowWrite": ["<the new directory>"] } }
+}
+```
+
+Dependencies have to be in `~/.gradle/caches` already. Run with `--offline`.
+
+**Swift packages** need `--disable-sandbox` on `swift build` and `swift test`: SwiftPM starts a sandbox of its own, which cannot run inside another. Say so in the project's `CLAUDE.md`, where the agents will see it.
+
+**What does not work**: tests that start a browser, and installing packages. Run those yourself, or allow particular sites with `sandbox.network.allowedDomains`.
+
+## Agents and sessions
 
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 
