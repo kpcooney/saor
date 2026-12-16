@@ -1,6 +1,6 @@
 # Commit Conventions
 
-This project uses [Conventional Commits](https://www.conventionalcommits.org/). Every commit message must follow this format. Commits that do not follow the format will be flagged in review.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/). Every commit message must follow this format. Commits that do not follow the format will be flagged in review.
 
 ## Format
 
@@ -28,31 +28,23 @@ type(scope): description
 | `refactor` | Code restructuring that neither adds a feature nor fixes a bug |
 | `test` | Adding or correcting tests |
 | `chore` | Tooling, dependency updates, configuration, scaffolding |
-| `build` | Changes to the build system or CI (Cargo.toml, package.json, GitHub Actions) |
+| `build` | Changes to the build system or CI |
 
-## Allowed Scopes
+## Scopes
 
-| Scope | What it covers |
-|-------|---------------|
-| `tauri` | Rust backend (`src-tauri/`) |
-| `frontend` | Svelte frontend (`src/`) |
-| `agents` | TypeScript agent layer (`agents/`) |
-| `memory` | Memory store module |
-| `audit` | Audit store module |
-| `mcp` | MCP server definitions |
-| `standards` | Standards files (`standards/`) |
+A scope is a short name for one part of the codebase: a package, a module or a layer. Use the scopes the project lists. If it lists none, use the ones already in `git log`, and where there are none, the name of the top-level directory or package the change is in.
 
-Use the most specific applicable scope. If a commit genuinely touches multiple scopes at the same level, use the higher-level scope (`tauri` instead of `memory` if you touched both memory and audit).
+Use the most specific scope that fits. If a commit genuinely touches several parts at the same level, use the one above them.
 
 ## Breaking Changes
 
 For changes that break the existing API or behavior:
 
 ```
-feat(memory)!: change keyword_search return type to include rank score
+feat(api)!: return search results with their rank
 
-BREAKING CHANGE: keyword_search now returns Vec<RankedEntry> instead of
-Vec<MemoryEntry>. Update all call sites to destructure the rank field.
+BREAKING CHANGE: search now returns objects with "entry" and "rank" instead
+of bare entries. Update callers to read "entry".
 ```
 
 The `!` after the scope signals a breaking change. The `BREAKING CHANGE:` footer provides migration notes.
@@ -60,32 +52,28 @@ The `!` after the scope signals a breaking change. The `BREAKING CHANGE:` footer
 ## Examples
 
 ```
-feat(memory): implement FTS5 keyword search with BM25 ranking
+feat(orders): export the order list as CSV
 ```
 ```
-fix(tauri): handle missing project directory in memory store initialize
+fix(auth): keep the return address after a failed login
 ```
 ```
-docs(standards): add rust coding conventions
+docs(api): describe the rate limits
 ```
 ```
-refactor(agents): extract scope validation into separate function
+refactor(orders): extract the column list into its own function
 ```
 ```
-test(audit): add tests for JSONL append and read-back ordering
+test(auth): cover an expired session
 ```
 ```
-chore(agents): initialize agents package with package.json and tsconfig
+build(api): update the HTTP client to 4.2
 ```
 ```
-build(tauri): add thiserror and anyhow dependencies to Cargo.toml
-```
-```
-feat(agents): add code agent identity definition
+feat(orders): let an administrator export any user's orders
 
-Implements the AgentIdentity schema for the Code Agent, including scope
-restrictions (src/** file glob, Write/Edit/Bash/Read tools only) and
-references to the applicable coding and testing standards.
+Support staff were asking users to send their own exports, which delayed
+refunds by a day.
 
 Closes #18
 ```

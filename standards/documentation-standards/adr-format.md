@@ -1,13 +1,13 @@
 # ADR Format Standard
 
-Architectural Decision Records capture significant decisions made during design and development. Use this format for every ADR in `docs/adr/`. ADRs go through the normal PR workflow — branch, write, open PR, Kevin merges.
+Architectural Decision Records capture significant decisions made during design and development. Use this format for every ADR in `docs/adr/`. ADRs go through the normal PR workflow — branch, write, open PR, the project owner merges.
 
 ## File Naming
 
 `NNN-short-title.md` — zero-padded three-digit sequence number, hyphenated title. The title describes the *decision being made*, not the outcome.
 
-- `001-audit-store-scoping.md` ✓
-- `001-use-jsonl-for-audit.md` ✗ (describes the outcome, not the question)
+- `001-log-file-granularity.md` ✓
+- `001-use-daily-log-files.md` ✗ (describes the outcome, not the question)
 
 ## Template
 
@@ -50,50 +50,49 @@ What is the change being proposed or adopted? State it directly.
 - Epic: *(tracker reference, if applicable)*
 - Issue: *(tracker reference, if applicable)*
 - Related ADRs: *(links to ADRs this decision relates to or supersedes)*
-- Architecture doc: *(link to relevant section)*
+- Design or architecture document: *(link to the relevant section)*
 ```
 
 ## Example
 
 ```markdown
-# 001 — Audit Store File Granularity
+# 001 — Log File Granularity
 
 **Status**: accepted
 
 ## Context
 
-The JSONL audit store needs a file-naming strategy. Two options: one file per project
-session (granularity matches an agent run) or one file per calendar day (granularity
-matches human review cycles). The choice affects how easy it is to grep for events from
-a specific run vs. events from a specific day, and how many open file handles we hold.
+The service writes an event log and needed a file-naming strategy: one file per run, or
+one file per calendar day. The choice affects how easy it is to find the events of one run
+against the events of one day, and how many files accumulate.
 
 ## Decision
 
 **Options considered:**
 
-- **Per-session** — one JSONL file per agent session ID. Easy to grep all events from
-  one run. Proliferates many small files on long-running projects.
-- **Per-day** — one JSONL file per calendar day. Easy to review "what happened today".
-  Multiple sessions' events are interleaved; session ID field disambiguates them.
+- **Per run** — one file per run. Easy to read one run end to end. Leaves many small files.
+- **Per day** — one file per calendar day. Easy to see what happened today. Runs are
+  interleaved, and the run ID in each event tells them apart.
 
-**Chosen approach**: Per-day — aligns with human review patterns, reduces file count,
-and session ID in every event provides per-session filtering when needed.
+**Chosen approach**: Per day — it matches how people review the log, keeps the file count
+predictable, and the run ID still allows filtering to one run.
 
 ## Consequences
 
 **Positive:**
-- Predictable file count (one per active day)
-- Easy to open and grep recent history
+- One file per active day
+- Recent history is easy to open and search
 
 **Negative / trade-offs:**
-- Extracting a single session's events requires filtering by `sessionId` field
+- Reading a single run needs a filter on the run ID
 
 **Neutral / notable:**
-- File path pattern: `{project}/.sdlc/audit/YYYY-MM-DD.jsonl`
+- File path pattern: `logs/YYYY-MM-DD.jsonl`
 
 ## References
 
-- Architecture doc: [Section 8.4 — Audit Store Implementations](../../docs/architecture/sdlc-agent-architecture-research-v4.md#84-backend-implementations)
+- Issue: *(the issue that raised the question)*
+- Design: *(link to the logging section of the design document)*
 ```
 
 ## Rules

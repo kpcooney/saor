@@ -47,7 +47,7 @@ standards/          System default standards files (three-tier base layer)
 docs/               Architecture docs, ADRs, project documentation
 ```
 
-`src-tauri/` and `src/` belong to the parked standalone application. Which parts of `agents/` and `standards/` carry over to the host layer has not been mapped yet; do not assume either way.
+`src-tauri/` and `src/` belong to the parked standalone application. Which parts of `agents/` and `standards/` carry over to the host layer is recorded in the [port map](docs/architecture/host-layer-port-map.md).
 
 **About `src-tauri/`**: Tauri's standard convention — where the Rust code that plugs into the Tauri framework lives (app entry point, config, and our modules for storage, process management, and IPC). "IPC" is inter-process communication: the Svelte frontend calls Tauri's `invoke("some_command")`, which crosses into Rust and returns a result. It's the bridge between the UI and the backend. See [src-tauri/README.md](src-tauri/README.md).
 
@@ -56,6 +56,8 @@ docs/               Architecture docs, ADRs, project documentation
 **README convention**: Every top-level directory and significant subdirectory has a `README.md` explaining what lives there, how it fits the system, and any local conventions. Keep them concise — a paragraph or two of orientation, not a full design document.
 
 ## How We Work
+
+**Project conventions.** What is specific to this repository — commands, test locations, commit scopes, who reviews and merges — is in [docs/project-conventions.md](docs/project-conventions.md). The linked standards are written to fit any project; that document adds to them and wins where they differ.
 
 **Permissions.** Local development flows without prompt-by-prompt approval; the PR review gate is the quality boundary. What's allowed without asking vs. what needs explicit approval is defined in [standards/process-standards/local-permissions.md](standards/process-standards/local-permissions.md). The runtime allowlist is [`.claude/settings.local.json`](.claude/settings.local.json). Two rules worth stating up front: **never push directly to `main`** (Kevin merges via PR), and **do not modify this `CLAUDE.md` without explicit approval**.
 

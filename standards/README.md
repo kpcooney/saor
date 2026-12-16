@@ -13,3 +13,5 @@ When an agent requests `coding-standards/typescript`, the reference resolver wal
 The subdirectories map directly to standard categories: `coding-standards/` for language-specific style and conventions, `documentation-standards/` for document formats and templates (ADRs, PRs, issues, UX flows), `process-standards/` for workflow checklists (testing, security, accessibility, code review), and `etiquette/` for interaction conventions (GitHub etiquette).
 
 These files are written for AI agents to consume — they should be concise and actionable. A standards file is not an exhaustive style guide; it is the specific rules an agent must apply when doing its work.
+
+The standards a host-layer project receives ([ADR-014](../docs/adr/014-host-harness-strategy.md)) fit any project: `git-workflow`, `testing-requirements`, `issue-format`, `adr-format`, `commit-conventions`, `code-clarity` and `code-documentation-format`. Keep this repository's commands, paths, scopes and names out of them; those go in [docs/project-conventions.md](../docs/project-conventions.md), which adds to them for work here.
