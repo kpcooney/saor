@@ -134,6 +134,17 @@ describe('startTelemetryReceiver', () => {
     expect((await post(receiver.tracesEndpoint, batch)).status).toBe(503);
   });
 
+  it('tells of a call that lacks a count, and still hands over the others in the batch', async () => {
+    const calls: string[] = [];
+    const unreadable: string[] = [];
+    receiver = await startTelemetryReceiver({ onCall: (call) => calls.push(call.id), onUnreadable: (id) => unreadable.push(id) });
+    const renamed = modelCallSpan({ spanId: 'a1' });
+    renamed['attributes'] = (renamed['attributes'] as { key: string }[]).filter(({ key }) => key !== 'input_tokens');
+
+    expect((await post(receiver.tracesEndpoint, JSON.stringify(traceBatch(renamed, modelCallSpan({ spanId: 'a2' }))))).status).toBe(200);
+    expect({ calls, unreadable }).toEqual({ calls: ['a2'], unreadable: ['a1'] });
+  });
+
   it('tells of a batch it could not read, and of one that is too large', async () => {
     const unreadable: string[] = [];
     receiver = await startTelemetryReceiver({ ...quiet, onUnreadable: (id) => unreadable.push(id) });
@@ -145,14 +156,18 @@ describe('startTelemetryReceiver', () => {
     expect(new Set(unreadable).size).toBe(2);
   });
 
-  it('closes even when a sender never finishes its request', async () => {
-    receiver = await startTelemetryReceiver(quiet);
+  it('closes even when a sender never finishes its request, and has told of it by then', async () => {
+    const unreadable: string[] = [];
+    receiver = await startTelemetryReceiver({ ...quiet, onUnreadable: (id) => unreadable.push(id) });
     const socket = connect(Number(new URL(receiver.tracesEndpoint).port), '127.0.0.1');
     socket.on('error', () => undefined);
-    await new Promise((resolve) => socket.write('POST /v1/traces HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\n', resolve));
+    // The answer to "expect" says that the receiver has the request and is waiting for its body.
+    socket.write('POST /v1/traces HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\nexpect: 100-continue\r\n\r\n');
+    await new Promise((resolve) => socket.once('data', resolve));
 
     const started = Date.now();
     await receiver.close();
+    expect(unreadable).toHaveLength(1);
     socket.destroy();
     expect(Date.now() - started).toBeLessThan(4000);
   });

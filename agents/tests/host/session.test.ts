@@ -172,6 +172,19 @@ describe('runHostSession', () => {
     expect(readUsage(project.root).gaps).toEqual([{ missing: 2, timestamp: expect.any(String), issueRef: '#86' }]);
   });
 
+  it('counts a batch that the host did not finish sending before it ended', async () => {
+    const result = await run(
+      `import { connect } from 'node:net';
+       const { port } = new URL(process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
+       const socket = connect(Number(port), '127.0.0.1');
+       socket.write('POST /v1/traces HTTP/1.1\\r\\nhost: x\\r\\ncontent-length: 10\\r\\nexpect: 100-continue\\r\\n\\r\\n{');
+       socket.once('data', () => process.exit(0));`,
+    );
+
+    expect(result).toMatchObject({ callsRecorded: 0, reportsLost: 1 });
+    expect(readUsage(project.root).gaps).toHaveLength(1);
+  });
+
   it('counts nothing as lost when a call is written on the second try', async () => {
     const batch = send(modelCallSpan({ spanId: 'a1' }));
     project.write('.sdlc/audit/usage', 'in the way');

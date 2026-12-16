@@ -65,12 +65,18 @@ export interface TelemetryReceiver {
   readonly tracesEndpoint: string;
   /** The address the system says it is listening on. */
   readonly boundAddress: string;
-  /** Stop listening. Requests already arriving get a moment to finish; a connection that stays open after it is cut. */
+  /**
+   * Stop listening. Requests already arriving get a moment to finish; a
+   * connection that stays open after it is cut. Everything that arrived, or was
+   * cut off, has been told of when this resolves.
+   */
   close(): Promise<void>;
 }
 
 export async function startTelemetryReceiver({ onCall, onUnreadable }: ReceiverEvents): Promise<TelemetryReceiver> {
   let refusedBatches = 0;
+  /** Requests being read. A connection can be gone before its request is dealt with. */
+  const inProgress = new Set<Promise<void>>();
   const server = createServer((request, response) => {
     const refuse = (status: number): void => {
       refusedBatches += 1;
@@ -87,7 +93,7 @@ export async function startTelemetryReceiver({ onCall, onUnreadable }: ReceiverE
       answer(404);
       return;
     }
-    readBody(request).then(
+    const handled = readBody(request).then(
       (body) => {
         let contents: BatchContents;
         try {
@@ -106,6 +112,8 @@ export async function startTelemetryReceiver({ onCall, onUnreadable }: ReceiverE
       },
       () => refuse(413),
     );
+    inProgress.add(handled);
+    void handled.finally(() => inProgress.delete(handled));
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -116,14 +124,16 @@ export async function startTelemetryReceiver({ onCall, onUnreadable }: ReceiverE
   return {
     tracesEndpoint: `http://127.0.0.1:${port}${TRACES_PATH}`,
     boundAddress: address,
-    close: () =>
-      new Promise((resolve) => {
+    close: async () => {
+      await new Promise<void>((resolve) => {
         const cutOff = setTimeout(() => server.closeAllConnections(), CLOSE_GRACE_MS);
         server.close(() => {
           clearTimeout(cutOff);
           resolve();
         });
-      }),
+      });
+      await Promise.all(inProgress);
+    },
   };
 }
 
