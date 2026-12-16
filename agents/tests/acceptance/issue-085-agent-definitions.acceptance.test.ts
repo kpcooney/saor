@@ -16,6 +16,7 @@
  * program is run against them exactly as a host's hook would run it.
  */
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -202,6 +203,22 @@ describe('#85 agent definitions', () => {
     expect(settings.sandbox.filesystem.denyWrite).toContain(project.pathOf('.sdlc'));
   });
 
+  it.runIf(process.platform === 'darwin')('lets build tools run on macOS, for the person installing', () => {
+    const settings = JSON.parse(project.read('.claude/settings.json')) as {
+      sandbox: { filesystem: { allowWrite: string[]; denyWrite: string[] }; network: unknown };
+    };
+    const userTemp = realpathSync(execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim());
+    const tsxDirectory = `/private/tmp/tsx-${process.getuid?.()}`;
+
+    expect(settings.sandbox.filesystem.allowWrite).toEqual([userTemp, tsxDirectory]);
+    expect(settings.sandbox.filesystem.denyWrite).toContain(join(userTemp, 'xcrun_db'));
+    expect(settings.sandbox.network).toEqual({
+      allowLocalBinding: true,
+      allowUnixSockets: [`/private/tmp/claude-${process.getuid?.()}`, tsxDirectory],
+      allowMachLookup: ['com.apple.FSEvents'],
+    });
+  });
+
   it('keeps a project own settings and its own version of a standard when installed again', () => {
     const settingsPath = project.pathOf('.claude/settings.json');
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
@@ -277,7 +294,7 @@ describe('#85 agent definitions', () => {
     }
   });
 
-  it('refuses a project that holds its programs or its state directory', () => {
+  it('refuses programs or a state directory the shell can write to', () => {
     const fresh = createHostProject();
     const stateDirectory = process.env[STATE_DIR_VARIABLE];
     try {
@@ -289,6 +306,20 @@ describe('#85 agent definitions', () => {
       process.env[STATE_DIR_VARIABLE] = fresh.pathOf('.state');
       expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(`  - ${fresh.pathOf('.state')}\n`);
       expect(existsSync(fresh.pathOf('.claude/agents'))).toBe(false);
+
+      if (process.platform === 'darwin') {
+        // Build tools write to the per-user temporary directory, so the shell may too.
+        process.env[STATE_DIR_VARIABLE] = `${fresh.root}-state`;
+        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root })).toThrow(
+          `in a temporary directory, where the shell can write to them. Nothing was installed.\n  - ${fresh.root}-state\n`,
+        );
+
+        delete process.env[STATE_DIR_VARIABLE];
+        project.write('dist/host/scope-check.js', '');
+        expect(() => installHostLayer({ ...PROGRAMS, projectRoot: fresh.root, scopeCheckProgram: project.pathOf('dist/host/scope-check.js') })).toThrow(
+          `in a temporary directory, where the shell can write to them. Nothing was installed.\n  - ${project.root}\n`,
+        );
+      }
     } finally {
       if (stateDirectory === undefined) {
         delete process.env[STATE_DIR_VARIABLE];

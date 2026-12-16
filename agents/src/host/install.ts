@@ -50,6 +50,7 @@ import {
 } from './project-layer.js';
 import { isStartedProgram, linkOnTheWayTo, realPathOf } from './real-path.js';
 import { ignoreStaging } from './staging.js';
+import { buildAccessHere } from './sandbox-settings.js';
 import { stateDirectoryOf } from './scope-check-runner.js';
 import { USAGE_DIRECTORY } from './token-usage.js';
 
@@ -191,6 +192,17 @@ function refuseConflictingSettings(
       [
         "the layer's own files are inside this project, where the shell can write to them. Nothing was installed.",
         ...insideProject.map((path) => `  - ${path}`),
+        'Keep the programs and the state directory somewhere else and install again.',
+      ].join('\n'),
+    );
+  }
+  const opened = buildAccessHere()?.allowWrite ?? [];
+  const inOpened = context.reliedOnPaths.filter((path) => opened.some((directory) => contains(directory, realPathOf(path))));
+  if (inOpened.length > 0) {
+    throw new Error(
+      [
+        "the layer's own files are in a temporary directory, where the shell can write to them. Nothing was installed.",
+        ...inOpened.map((path) => `  - ${path}`),
         'Keep the programs and the state directory somewhere else and install again.',
       ].join('\n'),
     );

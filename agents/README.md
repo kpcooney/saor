@@ -73,7 +73,13 @@ A fourth runs a sample task for the handoff format and the staging directory (is
 npm run build && node dist/verify-host-handoff.js
 ```
 
-All four need the `claude` command to be logged in (`claude auth login`).
+A fifth covers build tools (issue #98), on macOS: the tester runs one program that tries what they need — local ports, sockets, file watching, the temporary directory — and what must stay refused:
+
+```bash
+npm run build && node dist/verify-host-builds.js
+```
+
+All five need the `claude` command to be logged in (`claude auth login`).
 
 ### A task's staging directory
 
