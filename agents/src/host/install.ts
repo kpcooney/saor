@@ -17,7 +17,9 @@
  *   - Agent definitions and the registry are the layer's and are overwritten.
  *     The registry decides what every agent may do, so a stale one is worse
  *     than a replaced one.
- *   - The host settings file is merged into, not replaced.
+ *   - The host settings file is merged into, not replaced. A setting already
+ *     there that would switch the layer's protection off stops the install
+ *     before anything is written (./conflicting-settings.ts).
  *   - A standards file that already exists is left alone: that is how a
  *     project overrides a system default.
  *
@@ -28,6 +30,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { findConflictingSettings, HOST_LOCAL_SETTINGS_PATH } from './conflicting-settings.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry } from './identity-registry.js';
 import {
   buildHostRegistry,
@@ -43,6 +46,7 @@ import {
   type AgentLane,
   type ProjectLayerOptions,
 } from './project-layer.js';
+import { stateDirectoryOf } from './scope-check-runner.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -74,7 +78,11 @@ export interface InstallResult {
   readonly kept: readonly string[];
 }
 
-/** Install the host layer into a project. Throws if the project root does not exist. */
+/**
+ * Install the host layer into a project. Throws, having written nothing, if
+ * the project root does not exist, the scope-check program is not built, or
+ * the project has a setting that would switch the layer's protection off.
+ */
 export function installHostLayer(options: InstallOptions): InstallResult {
   const projectRoot = realpathSync(resolve(options.projectRoot));
   const layer: ProjectLayerOptions = {
@@ -92,6 +100,12 @@ export function installHostLayer(options: InstallOptions): InstallResult {
       throw new Error(`the ${what} program is not built: ${program} (run "npm run build" in agents/)`);
     }
   }
+
+  const existingSettings = readJsonObject(join(projectRoot, HOST_SETTINGS_PATH));
+  refuseConflictingSettings(layer, {
+    [HOST_SETTINGS_PATH]: existingSettings,
+    [HOST_LOCAL_SETTINGS_PATH]: readJsonObject(join(projectRoot, HOST_LOCAL_SETTINGS_PATH)),
+  });
 
   const written: string[] = [];
   const kept: string[] = [];
@@ -113,7 +127,7 @@ export function installHostLayer(options: InstallOptions): InstallResult {
   parseIdentityRegistry(registryText);
   write(IDENTITY_REGISTRY_PATH, registryText);
 
-  const settings = mergeHostSettings(readJsonObject(join(projectRoot, HOST_SETTINGS_PATH)), buildHostSettings(layer));
+  const settings = mergeHostSettings(existingSettings, buildHostSettings(layer));
   write(HOST_SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`);
 
   for (const standard of new Set(HOST_AGENTS.flatMap((agent) => agent.standards))) {
@@ -129,6 +143,29 @@ export function installHostLayer(options: InstallOptions): InstallResult {
     written.push('.gitignore');
   }
   return { written, kept };
+}
+
+/** Throw, naming every one, if the project's settings files hold a setting that would switch protection off. */
+function refuseConflictingSettings(
+  layer: ProjectLayerOptions,
+  settingsFiles: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): void {
+  const context = {
+    projectRoot: layer.projectRoot,
+    reliedOnPaths: [stateDirectoryOf(process.env), layer.scopeCheckProgram],
+  };
+  const conflicts = Object.entries(settingsFiles).flatMap(([path, settings]) =>
+    findConflictingSettings(path, settings, context),
+  );
+  if (conflicts.length > 0) {
+    throw new Error(
+      [
+        'this project has settings that would switch the protection off. Nothing was installed.',
+        ...conflicts.map((conflict) => `  - ${conflict}`),
+        'Remove them and install again.',
+      ].join('\n'),
+    );
+  }
 }
 
 /** A JSON object read from a file, or `{}` when there is no file. Throws when the file is not a JSON object. */

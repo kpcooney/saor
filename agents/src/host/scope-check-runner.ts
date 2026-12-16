@@ -472,6 +472,14 @@ async function writeAuditEvent(logger: AuditLogger, event: AuditEvent): Promise<
   }
 }
 
+/** The directory shell records are kept under, for every project. */
+export function stateDirectoryOf(environment: Readonly<Record<string, string | undefined>>): string {
+  const configured = environment[STATE_DIR_VARIABLE];
+  return configured !== undefined && configured.length > 0
+    ? configured
+    : join(homedir(), DEFAULT_STATE_DIRECTORY);
+}
+
 /**
  * Where a call's shell record is kept: outside the project, under a directory
  * named for the project root. The file name is built from the host's ids, with
@@ -483,15 +491,10 @@ function shellRecordPathFor(
   projectRoot: string,
   call: HostToolCall,
 ): string {
-  const configured = environment[STATE_DIR_VARIABLE];
-  const stateDirectory =
-    configured !== undefined && configured.length > 0
-      ? configured
-      : join(homedir(), DEFAULT_STATE_DIRECTORY);
   const projectKey = createHash('sha256').update(projectRoot).digest('hex').slice(0, 16);
   const safe = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, '');
   const name = `${safe(call.sessionId)}-${safe(call.toolUseId ?? 'call')}.json`;
-  return join(stateDirectory, projectKey, 'shell-records', name);
+  return join(stateDirectoryOf(environment), projectKey, 'shell-records', name);
 }
 
 /**
