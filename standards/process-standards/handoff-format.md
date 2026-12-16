@@ -1,6 +1,6 @@
 # Handoff Format
 
-How work passes between the coordinator and a specialist, in both directions, and where working material for a task is kept. Set by [ADR-014](../../docs/adr/014-host-harness-strategy.md).
+How work passes between the coordinator and a specialist, in both directions, and where working material for a task is kept.
 
 ## The rule
 
@@ -23,7 +23,7 @@ What is in. What is out.
 - A check the specialist can make itself.
 
 ## Pointers
-- `docs/adr/014-host-harness-strategy.md` — sets the handoff rule this task implements
+- `docs/adr/004-session-storage.md` — sets where sessions are kept, which this task depends on
 - `.staging/88/design.md` — the architect's design for this task
 ```
 
