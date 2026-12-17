@@ -236,6 +236,22 @@ describe('#88 handoff format and staging directory', () => {
     expect(summarizeProject(project.root).handoffs).toMatchObject({ briefs: 1, replies: 1 });
   });
 
+  it("does not count the main session's last message as a reply", async () => {
+    const input = { hook_event_name: 'Stop', session_id: 'session-1', cwd: project.root, agent_type: 'coordinator', last_assistant_message: REPLY };
+    expect((await runAuditHook({ argv: ['agent-stopped'], stdin: JSON.stringify(input), environment: project.environment })).exitCode).toBe(0);
+
+    expect(project.readAudit()).toHaveLength(1);
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ replies: 0 });
+  });
+
+  it('records that a specialist finished when it left no message', async () => {
+    const input = { hook_event_name: 'SubagentStop', session_id: 'session-1', cwd: project.root, agent_type: 'coder', agent_id: 'run-coder', last_assistant_message: null };
+    expect((await runAuditHook({ argv: ['agent-stopped'], stdin: JSON.stringify(input), environment: project.environment })).exitCode).toBe(0);
+
+    expect(project.readAudit()).toEqual([expect.objectContaining({ eventType: 'agent.completed' })]);
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ replies: 0 });
+  });
+
   it('shows a brief that has had no reply yet', async () => {
     await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { status: 'async_launched', agentId: 'run-coder' });
 
