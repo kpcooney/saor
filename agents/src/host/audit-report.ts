@@ -16,11 +16,12 @@
  *
  * As a program:
  *
- *     node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json]
+ *     node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json | --handoffs]
  *
  * `--issue` keeps the events of one task. `--under` keeps, in the lists of
  * files read and written, the paths under one directory; it is how the files
- * of a task's staging directory are picked out.
+ * of a task's staging directory are picked out. `--handoffs` prints what the
+ * agents said to each other, in order, in place of the summary.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -262,6 +263,22 @@ export function formatSummary(summary: AuditSummary): string {
   return `${lines.join('\n')}\n`;
 }
 
+/** Every brief and reply in the events, in order, as text a person reads. */
+export function formatHandoffs(events: readonly AuditEvent[], issueRef?: string): string {
+  const messages = events
+    .filter((event) => issueRef === undefined || event.issueRef === issueRef)
+    .flatMap((event) => {
+      const { details } = event;
+      const text = asRecord(details['brief'])?.['text'] ?? asRecord(details['reply'])?.['text'];
+      if (typeof text !== 'string') {
+        return [];
+      }
+      const heading = details['brief'] !== undefined ? `${event.agentRole} to ${String(details['handoffTo'] ?? 'unknown')}` : `${event.agentRole} replies`;
+      return [`=== ${event.timestamp}  ${heading}\n\n${text.trim()}\n`];
+    });
+  return messages.length > 0 ? messages.join('\n') : 'No briefs or replies with their text in the trail.\n';
+}
+
 function formatTokens(tokens: TokenTotals | undefined): string {
   return tokens === undefined
     ? 'not recorded'
@@ -304,9 +321,14 @@ function main(argv: readonly string[]): void {
     return;
   }
   const issue = valueOf('--issue');
+  const issueRef = issue !== undefined ? `#${issue.replace(/^#/, '')}` : undefined;
+  if (argv.includes('--handoffs')) {
+    process.stdout.write(formatHandoffs(readAuditTrail(resolve(projectRoot)), issueRef));
+    return;
+  }
   const under = valueOf('--under');
   const summary = summarizeProject(resolve(projectRoot), {
-    ...(issue !== undefined ? { issueRef: `#${issue.replace(/^#/, '')}` } : {}),
+    ...(issueRef !== undefined ? { issueRef } : {}),
     ...(under !== undefined ? { under } : {}),
   });
   process.stdout.write(argv.includes('--json') ? `${JSON.stringify(summary, null, 2)}\n` : formatSummary(summary));
