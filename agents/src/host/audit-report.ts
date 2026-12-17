@@ -263,22 +263,6 @@ export function formatSummary(summary: AuditSummary): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** Every brief and reply in the events, in order, as text a person reads. */
-export function formatHandoffs(events: readonly AuditEvent[], issueRef?: string): string {
-  const messages = events
-    .filter((event) => issueRef === undefined || event.issueRef === issueRef)
-    .flatMap((event) => {
-      const { details } = event;
-      const text = asRecord(details['brief'])?.['text'] ?? asRecord(details['reply'])?.['text'];
-      if (typeof text !== 'string') {
-        return [];
-      }
-      const heading = details['brief'] !== undefined ? `${event.agentRole} to ${String(details['handoffTo'] ?? 'unknown')}` : `${event.agentRole} replies`;
-      return [`=== ${event.timestamp}  ${heading}\n\n${text.trim()}\n`];
-    });
-  return messages.length > 0 ? messages.join('\n') : 'No briefs or replies with their text in the trail.\n';
-}
-
 function formatTokens(tokens: TokenTotals | undefined): string {
   return tokens === undefined
     ? 'not recorded'
@@ -302,6 +286,22 @@ export function readAuditTrail(projectRoot: string): AuditEvent[] {
         return [];
       }
     });
+}
+
+/** Every brief and reply in the events, in order, as text a person reads. */
+export function formatHandoffs(events: readonly AuditEvent[], issueRef?: string): string {
+  const messages = events
+    .filter((event) => issueRef === undefined || event.issueRef === issueRef)
+    .flatMap((event) => {
+      const { details } = event;
+      const text = asRecord(details['brief'])?.['text'] ?? asRecord(details['reply'])?.['text'];
+      if (typeof text !== 'string') {
+        return [];
+      }
+      const heading = details['brief'] !== undefined ? `${event.agentRole} to ${String(details['handoffTo'] ?? 'unknown')}` : `${event.agentRole} replies`;
+      return [`=== ${event.timestamp}  ${heading}\n\n${text.trim()}\n`];
+    });
+  return messages.length > 0 ? messages.join('\n') : 'No briefs or replies with their text in the trail.\n';
 }
 
 /** Summarize everything recorded in a project's `.sdlc/audit/`. */
