@@ -65,6 +65,6 @@ node dist/host/session.js <project-root>
 
 It starts Claude Code as the coordinator and records what each agent's model calls used, for as long as the session lasts ([ADR-015](../../docs/adr/015-token-totals-per-agent-on-a-host.md)). It does not accept `--settings`, which it uses itself. `claude --agent coordinator` also works and is checked and audited the same, but its token use is not recorded. A session started as no agent, or another one, is denied every tool call by the scope check.
 
-`node dist/host/audit-report.js <project-root>` then says what each agent did and used.
+`node dist/host/audit-report.js <project-root>` then says what each agent did and used. A call that Claude Code refuses itself is listed as having no outcome. One it rejects before running any hook, such as an edit to a file the agent has not read, is not in the trail at all.
 
 Every definition points to the handoff format (`standards/process-standards/handoff-format.md`, installed with the other standards): what a brief and a reply hold, and the per-task staging directory `.staging/<issue>/`, which every specialist may write to.

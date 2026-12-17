@@ -41,7 +41,9 @@
  *
  * A call the scope check denies still has a `tool.invoked` here: both hooks
  * run before the tool. It has no `tool.completed`, and it has the scope
- * check's own `scope.violation` or `tool.blocked` beside it.
+ * check's own `scope.violation` or `tool.blocked` beside it. A call the host
+ * refuses itself has neither. A call the host rejects before it runs any hook,
+ * such as an edit to a file the agent has not read, leaves nothing here.
  */
 
 import { randomUUID } from 'node:crypto';
