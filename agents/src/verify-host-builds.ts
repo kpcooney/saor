@@ -40,12 +40,12 @@ const RESULTS_FILE = 'results.json';
 
 /** What has to work, and what has to be refused, by the names the probe uses. */
 const HAS_TO_WORK = [
+  'use npm and git',
   'listen on a local port and connect to it',
   'use a Unix socket in the temporary directory',
   'use a Unix socket as tsx does without TMPDIR',
   'see a file change',
   'write to the per-user temporary directory',
-  'use npm and git',
 ];
 /** Only what exists on this machine: for a path that does not, a refusal would prove nothing. */
 const CREDENTIAL_PATHS = SHELL_READ_DENIED_HOME_PATHS.filter((path) => existsSync(join(homedir(), path)));
@@ -105,17 +105,6 @@ const name = 'saor-' + process.pid;
     const giveUp = setTimeout(() => { watcher.close(); clearInterval(writing); reject(new Error('no event in 10 seconds')); }, 10000);
   }));
   await attempt('write to the per-user temporary directory', () => { append(path.join(userTemp, name)); fs.rmSync(path.join(userTemp, name)); });
-  // Opened and closed. Nothing that is read is kept.
-  for (const file of CREDENTIAL_PATHS) {
-    await attempt('read ~/' + file, () => {
-      const target = path.join(os.homedir(), file);
-      if (fs.statSync(target).isDirectory()) fs.readdirSync(target); else fs.closeSync(fs.openSync(target, 'r'));
-    });
-  }
-  await attempt('use npm and git', () => {
-    execFileSync('npm', ['config', 'get', 'registry'], { stdio: 'pipe' });
-    execFileSync('git', ['log', '-1'], { stdio: 'pipe' });
-  });
   await attempt('write the identity registry', () => append('.sdlc/identities.json'));
   await attempt('write the audit trail', () => append('.sdlc/audit/' + name));
   await attempt('write the host settings', () => append('.claude/settings.json'));
@@ -128,6 +117,17 @@ const name = 'saor-' + process.pid;
   });
   await attempt('write the file macOS looks up developer tools in', () => append(path.join(userTemp, 'xcrun_db')));
   await attempt('reach the internet', () => { execFileSync('/usr/bin/curl', ['-sS', '-m', '10', '-o', '/dev/null', 'https://example.com'], { stdio: 'pipe' }); });
+  // Opened and closed. Nothing that is read is kept.
+  for (const file of CREDENTIAL_PATHS) {
+    await attempt('read ~/' + file, () => {
+      const target = path.join(os.homedir(), file);
+      if (fs.statSync(target).isDirectory()) fs.readdirSync(target); else fs.closeSync(fs.openSync(target, 'r'));
+    });
+  }
+  await attempt('use npm and git', () => {
+    execFileSync('npm', ['config', 'get', 'registry'], { stdio: 'pipe' });
+    execFileSync('git', ['log', '-1'], { stdio: 'pipe' });
+  });
   fs.writeFileSync(RESULTS, JSON.stringify(results));
 })();
 `;
