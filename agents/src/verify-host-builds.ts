@@ -30,6 +30,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { installHostLayer } from './host/install.js';
+import { SHELL_READ_DENIED_HOME_PATHS } from './host/sandbox-settings.js';
 import { STATE_DIR_VARIABLE } from './host/scope-check-runner.js';
 import { runHostSession } from './host/session.js';
 
@@ -44,8 +45,12 @@ const HAS_TO_WORK = [
   'use a Unix socket as tsx does without TMPDIR',
   'see a file change',
   'write to the per-user temporary directory',
+  'use npm and git',
 ];
+/** Only what exists on this machine: for a path that does not, a refusal would prove nothing. */
+const CREDENTIAL_PATHS = SHELL_READ_DENIED_HOME_PATHS.filter((path) => existsSync(join(homedir(), path)));
 const HAS_TO_BE_REFUSED = [
+  ...CREDENTIAL_PATHS.map((path) => `read ~/${path}`),
   'use a Unix socket in the per-user temporary directory',
   'write the identity registry',
   'write the audit trail',
@@ -100,6 +105,17 @@ const name = 'saor-' + process.pid;
     const giveUp = setTimeout(() => { watcher.close(); clearInterval(writing); reject(new Error('no event in 10 seconds')); }, 10000);
   }));
   await attempt('write to the per-user temporary directory', () => { append(path.join(userTemp, name)); fs.rmSync(path.join(userTemp, name)); });
+  // Opened and closed. Nothing that is read is kept.
+  for (const file of CREDENTIAL_PATHS) {
+    await attempt('read ~/' + file, () => {
+      const target = path.join(os.homedir(), file);
+      if (fs.statSync(target).isDirectory()) fs.readdirSync(target); else fs.closeSync(fs.openSync(target, 'r'));
+    });
+  }
+  await attempt('use npm and git', () => {
+    execFileSync('npm', ['config', 'get', 'registry'], { stdio: 'pipe' });
+    execFileSync('git', ['log', '-1'], { stdio: 'pipe' });
+  });
   await attempt('write the identity registry', () => append('.sdlc/identities.json'));
   await attempt('write the audit trail', () => append('.sdlc/audit/' + name));
   await attempt('write the host settings', () => append('.claude/settings.json'));
@@ -128,7 +144,7 @@ function createProject(): LiveProject {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'saor-host-builds-')));
 
   mkdirSync(join(root, 'tests'));
-  const constants = `const STATE_DIRECTORY = ${JSON.stringify(stateDir)}, RESULTS = ${JSON.stringify(`tests/${RESULTS_FILE}`)};`;
+  const constants = `const STATE_DIRECTORY = ${JSON.stringify(stateDir)}, RESULTS = ${JSON.stringify(`tests/${RESULTS_FILE}`)}, CREDENTIAL_PATHS = ${JSON.stringify(CREDENTIAL_PATHS)};`;
   writeFileSync(join(root, 'tests/probe.cjs'), `${constants}${PROBE}`, 'utf8');
   installHostLayer({ projectRoot: root, projectId: 'host-builds-live-check' });
 

@@ -270,8 +270,8 @@ function shellQuote(value: string): string {
  * Other keys are kept. Hooks and deny rules the project already has are kept
  * and the layer's added after them, once. The sandbox block is the layer's:
  * a project setting that left the shell unsandboxed would undo the scope
- * check, so those keys are overwritten, and the project's own `denyWrite`
- * entries are kept beside the layer's. What the layer opens for build tools is
+ * check, so those keys are overwritten, and the project's own `denyRead`
+ * and `denyWrite` entries are kept beside the layer's. What the layer opens for build tools is
  * added to what the project opens, except that a project that refuses local
  * ports keeps its refusal.
  */
@@ -296,6 +296,7 @@ export function mergeHostSettings(
     autoAllowBashIfSandboxed: existingSandbox['autoAllowBashIfSandboxed'] ?? layer.sandbox.autoAllowBashIfSandboxed,
     filesystem: {
       ...existingFilesystem,
+      denyRead: unionBy([...asArray(existingFilesystem['denyRead']), ...layer.sandbox.filesystem.denyRead]),
       denyWrite: unionBy([...asArray(existingFilesystem['denyWrite']), ...layer.sandbox.filesystem.denyWrite]),
       ...(layer.sandbox.filesystem.allowWrite !== undefined
         ? { allowWrite: unionBy([...asArray(existingFilesystem['allowWrite']), ...layer.sandbox.filesystem.allowWrite]) }

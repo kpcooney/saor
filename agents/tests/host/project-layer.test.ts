@@ -250,7 +250,7 @@ describe('host settings', () => {
       model: 'opus',
       hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo own' }] }], Notification: ['kept'] },
       permissions: { allow: ['Bash(npm test)'], deny: ['Read(./secrets/**)'] },
-      sandbox: { enabled: false, network: { allowedDomains: ['example.com'] }, filesystem: { denyWrite: ['/elsewhere'] } },
+      sandbox: { enabled: false, network: { allowedDomains: ['example.com'] }, filesystem: { denyRead: ['~/private'], denyWrite: ['/elsewhere'] } },
     };
 
     const once = mergeHostSettings(existing, settings);
@@ -266,10 +266,11 @@ describe('host settings', () => {
     const merged = once as {
       hooks: { PreToolUse: unknown[] };
       permissions: { deny: string[] };
-      sandbox: { filesystem: { denyWrite: string[] } };
+      sandbox: { filesystem: { denyRead: string[]; denyWrite: string[] } };
     };
     expect(merged.hooks.PreToolUse).toHaveLength(3);
     expect(merged.permissions.deny[0]).toBe('Read(./secrets/**)');
+    expect(merged.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(['~/private', '~/.ssh']));
     expect(merged.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/elsewhere', '/project/.sdlc']));
   });
 
