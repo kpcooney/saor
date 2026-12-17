@@ -25,6 +25,7 @@ import {
   definitionToolsOf,
   HOST_AGENTS,
   mergeHostSettings,
+  readDenyRules,
   renderAgentDefinition,
   type ProjectLayerOptions,
 } from '../../src/host/project-layer.js';
@@ -88,6 +89,34 @@ describe('host registry', () => {
       '.saor/standards/process-standards/testing-requirements.md',
       '.saor/standards/coding-standards/code-clarity.md',
     ]);
+  });
+});
+
+describe('read-deny rules', () => {
+  it('refuse the files in .sdlc/ on macOS and not a listing of it, so a tool can walk the project', () => {
+    const rules = readDenyRules('darwin');
+
+    expect(rules).toContain('Read(./.sdlc/**/*.*)');
+    expect(rules).not.toContain('Read(./.sdlc)');
+    expect(rules).not.toContain('Read(./.sdlc/**)');
+    expect(rules).toContain('Read(./.env)');
+  });
+
+  it('refuse .sdlc/ whole on a system where the narrower rule has not been tried', () => {
+    expect(readDenyRules('linux')).toEqual(expect.arrayContaining(['Read(./.sdlc)', 'Read(./.sdlc/**)']));
+  });
+
+  it.each([
+    ['replace', 'darwin', false],
+    ['keep', 'linux', true],
+  ] as const)('%s the rules of an earlier install on %s', (_verb, platform, isKept) => {
+    const layer = { ...buildHostSettings(OPTIONS), permissions: { deny: readDenyRules(platform) } };
+    const merged = mergeHostSettings({ permissions: { deny: ['Read(./secrets/**)', 'Read(./.sdlc)', 'Read(./.sdlc/**)'] } }, layer);
+    const { deny } = merged['permissions'] as { deny: string[] };
+
+    expect(deny).toContain('Read(./secrets/**)');
+    expect(deny.includes('Read(./.sdlc)')).toBe(isKept);
+    expect(deny.includes('Read(./.sdlc/**)')).toBe(isKept);
   });
 });
 
@@ -241,7 +270,7 @@ describe('host settings', () => {
 
   it('turns the sandbox on and denies reads of protected paths', () => {
     expect(settings.sandbox).toMatchObject({ enabled: true, allowUnsandboxedCommands: false });
-    expect(settings.permissions.deny).toContain('Read(./.sdlc/**)');
+    expect(settings.permissions.deny).toEqual(readDenyRules());
     expect(settings.permissions.deny).toContain('Read(./.env)');
   });
 

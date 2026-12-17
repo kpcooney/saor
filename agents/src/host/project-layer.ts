@@ -224,6 +224,32 @@ const BLOCK_WHEN_CHECK_CANNOT_RUN =
 /** Seconds a host waits for one run of the scope check. */
 const HOOK_TIMEOUT_SECONDS = 30;
 
+/** The globs that refuse `.sdlc/` whole, a listing of it included. */
+const STATE_DIRECTORY_GLOBS: readonly string[] = ['.sdlc', '.sdlc/**'];
+
+/** The files in `.sdlc/`, at any depth, and not its directories. Every file the layer keeps there has an extension; no directory has. */
+const STATE_FILES_GLOB = '.sdlc/**/*.*';
+
+const readRule = (glob: string): string => `Read(./${glob})`;
+
+/**
+ * A read-deny rule for every protected path. They keep those files out of a
+ * directory sweep the scope check would not see file by file, and the host
+ * applies them to the sandboxed shell too.
+ *
+ * On macOS the shell may list `.sdlc/` and not open the files in it (#102). A
+ * tool that walks the whole project, as ESLint does, stops with an error at a
+ * directory it cannot list. Elsewhere `.sdlc/` is refused whole: the sandbox
+ * there is another one, and whether it honors a pattern has not been tried.
+ */
+export function readDenyRules(platform: NodeJS.Platform = process.platform): string[] {
+  const globs =
+    platform === 'darwin'
+      ? [...PROTECTED_PROJECT_GLOBS.filter((glob) => !STATE_DIRECTORY_GLOBS.includes(glob)), STATE_FILES_GLOB]
+      : PROTECTED_PROJECT_GLOBS;
+  return globs.map(readRule);
+}
+
 /**
  * The settings that make a host run the scope check and confine the shell:
  *
@@ -233,8 +259,7 @@ const HOOK_TIMEOUT_SECONDS = 30;
  *   - the audit hook (./audit-hook-runner.ts) around every tool call, and when
  *     an agent stops;
  *   - the sandbox settings of ./sandbox-settings.ts;
- *   - a read-deny rule for every protected path, which keeps those files out
- *     of a directory sweep the scope check would not see file by file.
+ *   - the read-deny rules of {@link readDenyRules}.
  */
 export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettings {
   const program = `node ${shellQuote(options.scopeCheckProgram)}`;
@@ -255,7 +280,7 @@ export function buildHostSettings(options: ProjectLayerOptions): HostLayerSettin
       Stop: stopped,
     },
     sandbox: hostSandboxSettings(options.projectRoot),
-    permissions: { deny: PROTECTED_PROJECT_GLOBS.map((glob) => `Read(./${glob})`) },
+    permissions: { deny: readDenyRules() },
   };
 }
 
@@ -274,6 +299,9 @@ function shellQuote(value: string): string {
  * entries are kept beside the layer's. What the layer opens for build tools is
  * added to what the project opens, except that a project that refuses local
  * ports keeps its refusal.
+ *
+ * Rules an earlier install wrote that refuse `.sdlc/` whole are dropped when
+ * the layer no longer does: kept, they would undo the narrower rule.
  */
 export function mergeHostSettings(
   existing: Readonly<Record<string, unknown>>,
@@ -312,9 +340,10 @@ export function mergeHostSettings(
   };
 
   const existingPermissions = asRecord(existing['permissions']);
+  const replacedRules: unknown[] = STATE_DIRECTORY_GLOBS.map(readRule).filter((rule) => !layer.permissions.deny.includes(rule));
   const permissions = {
     ...existingPermissions,
-    deny: unionBy([...asArray(existingPermissions['deny']), ...layer.permissions.deny]),
+    deny: unionBy([...asArray(existingPermissions['deny']).filter((rule) => !replacedRules.includes(rule)), ...layer.permissions.deny]),
   };
 
   return { ...existing, hooks, sandbox, permissions };

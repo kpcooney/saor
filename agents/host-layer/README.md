@@ -32,6 +32,8 @@ Every shell command an agent runs is in the host's sandbox. It can write to the 
 
 Installing again only adds access. If a later version opens less, remove the old entries under `sandbox` yourself.
 
+**What a command can see of `.sdlc/`.** On macOS it can list the folder, so that a tool that walks the whole project works, and it cannot open the files in it. A file there without an extension would be readable; the layer writes none.
+
 **What works as installed**: Node tools, with the project's packages already installed.
 
 **Gradle** needs a home of its own. The usual `~/.gradle` holds scripts that run outside the sandbox, so do not allow writes to it. Make a directory outside the project, copy `~/.gradle/wrapper` into it, and add to `.claude/settings.local.json`:
