@@ -30,6 +30,7 @@ import { join, resolve } from 'node:path';
 import type { AuditEvent } from '../hooks/audit-logger.js';
 
 import { AUDIT_DIRECTORY } from './jsonl-audit-logger.js';
+import { removedDaysOf } from './prune-audit.js';
 import { isStartedProgram } from './real-path.js';
 import { addModelCall, addTokens, NO_TOKENS, readUsage, type TokenTotals, type UsageRecord } from './token-usage.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
@@ -304,6 +305,13 @@ export function formatHandoffs(events: readonly AuditEvent[], issueRef?: string)
   return messages.length > 0 ? messages.join('\n') : 'No briefs or replies with their text in the trail.\n';
 }
 
+/** What is missing because it was removed on purpose (./prune-audit.ts), or nothing. */
+export function formatRemovedDays(days: readonly string[]): string {
+  const [first] = days;
+  const last = days[days.length - 1];
+  return first === undefined ? '' : `removed from the trail: ${days.length} day(s), from ${first} to ${String(last)}. What is above does not include them.\n`;
+}
+
 /** Summarize everything recorded in a project's `.sdlc/audit/`. */
 export function summarizeProject(projectRoot: string, filter: SummaryFilter = {}): AuditSummary {
   return summarizeAudit(readAuditTrail(projectRoot), readUsage(projectRoot), filter);
@@ -322,8 +330,9 @@ function main(argv: readonly string[]): void {
   }
   const issue = valueOf('--issue');
   const issueRef = issue !== undefined ? `#${issue.replace(/^#/, '')}` : undefined;
+  const removedDays = removedDaysOf(resolve(projectRoot));
   if (argv.includes('--handoffs')) {
-    process.stdout.write(formatHandoffs(readAuditTrail(resolve(projectRoot)), issueRef));
+    process.stdout.write(formatHandoffs(readAuditTrail(resolve(projectRoot)), issueRef) + formatRemovedDays(removedDays));
     return;
   }
   const under = valueOf('--under');
@@ -331,7 +340,9 @@ function main(argv: readonly string[]): void {
     ...(issueRef !== undefined ? { issueRef } : {}),
     ...(under !== undefined ? { under } : {}),
   });
-  process.stdout.write(argv.includes('--json') ? `${JSON.stringify(summary, null, 2)}\n` : formatSummary(summary));
+  process.stdout.write(
+    argv.includes('--json') ? `${JSON.stringify({ ...summary, removedDays }, null, 2)}\n` : formatSummary(summary) + formatRemovedDays(removedDays),
+  );
 }
 
 if (isStartedProgram(import.meta.url)) {

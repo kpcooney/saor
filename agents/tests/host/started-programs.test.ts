@@ -38,6 +38,7 @@ describe('a program started through a symbolic link', () => {
     ['session', 'expected a project root'],
     ['audit-report', 'expected a project root'],
     ['staging', 'usage: staging'],
+    ['prune-audit', 'usage: prune-audit'],
   ])('%s runs, and says what it needs', (program, message) => {
     for (const through of ['dist', 'link']) {
       const result = spawnSync(process.execPath, [join(directory, through, 'host', `${program}.js`)], { encoding: 'utf8' });
