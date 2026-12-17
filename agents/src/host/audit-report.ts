@@ -301,7 +301,16 @@ export function formatHandoffs(events: readonly AuditEvent[], issueRef?: string)
       const heading = details['brief'] !== undefined ? `${event.agentRole} to ${String(details['handoffTo'] ?? 'unknown')}` : `${event.agentRole} replies`;
       return [`=== ${event.timestamp}  ${heading}\n\n${text.trim()}\n`];
     });
-  return messages.length > 0 ? messages.join('\n') : 'No briefs or replies with their text in the trail.\n';
+  return messages.length > 0 ? printable(messages.join('\n')) : 'No briefs or replies with their text in the trail.\n';
+}
+
+/**
+ * Text without the characters a terminal acts on, newlines and tabs aside.
+ * Agents quote files and output they did not write, and an escape sequence in
+ * one could hide part of what is printed here or set the clipboard.
+ */
+function printable(text: string): string {
+  return text.replace(/(?![\n\t])\p{Cc}/gu, '');
 }
 
 /** Summarize everything recorded in a project's `.sdlc/audit/`. */

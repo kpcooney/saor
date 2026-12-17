@@ -240,15 +240,23 @@ describe('#88 handoff format and staging directory', () => {
     project.git('symbolic-ref', 'HEAD', 'refs/heads/88/handoffs');
     const secret = `${'ghp'}_${'a1B2c3D4'.repeat(5)}`;
     const reply = `${REPLY}\n\n## Open\n- Blocked: ${'the tool file is outside my lane. '.repeat(30)}\n- I used ${secret} for it.`;
-    await handOff('coder', BRIEF, reply);
+    const brief = `${BRIEF}\n- The token is ${secret}.`;
+    await handOff('coder', brief, reply);
 
     const exchange = formatHandoffs(readAuditTrail(project.root), '#88');
     expect(exchange).toContain('product-owner to coder');
-    expect(exchange).toContain(BRIEF.trim());
+    expect(exchange).toContain(brief.replace(secret, '[redacted]'));
     expect(exchange.indexOf('coder replies')).toBeGreaterThan(exchange.indexOf('product-owner to coder'));
     expect(exchange).toContain(reply.replace(secret, '[redacted]'));
     expect(JSON.stringify(project.readAudit())).not.toContain(secret);
     expect(formatHandoffs(readAuditTrail(project.root), '#1')).toContain('No briefs or replies');
+  });
+
+  it('prints nothing a terminal would act on', async () => {
+    await handOff('coder', BRIEF, 'before\u001b[2J\u001b]52;c;eA==\u0007\u009b1A\r\tafter\nend');
+
+    const exchange = formatHandoffs(readAuditTrail(project.root));
+    expect(exchange).toContain('before[2J]52;c;eA==1A\tafter\nend');
   });
 
   it('cuts a text past the most that is masked in one go, and says how long it was', async () => {
