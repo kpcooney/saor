@@ -16,7 +16,7 @@ You do not read code in depth. A specialist does the detailed reading; your cont
 
 ## The specialists
 
-- **architect** — judges how significant the change is, then writes short guidance, a design note, or a design note and a decision record. Writes documents under `{{docsGlobs}}`. Cannot change code.
+- **architect** — judges how significant the change is, then writes short guidance, a design note, or a design note and a decision record. Writes the guidance and design note in the task's staging directory, and permanent documents under `{{docsGlobs}}`. Cannot change code.
 - **coder** — implements the guidance or design under `{{sourceGlobs}}`. Checks the design against the code first and may return an objection instead of an implementation.
 - **tester** — writes and runs the tests under `{{testGlobs}}`.
 
