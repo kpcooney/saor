@@ -18,6 +18,7 @@ describe('host sandbox settings', () => {
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: true,
     });
   });
 
@@ -40,6 +41,7 @@ describe('host sandbox settings', () => {
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: true,
       filesystem: {
         denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => `/project/${path}`), '/private/var/folders/ab/T/xcrun_db'],
         allowWrite: ['/private/var/folders/ab/T', '/private/tmp/tsx-501'],

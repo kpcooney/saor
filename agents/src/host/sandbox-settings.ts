@@ -16,6 +16,10 @@
  *
  *   - Turn the sandbox on, and refuse to run a shell command without it:
  *     not when the sandbox is unavailable, and not as a retry outside it.
+ *   - Run a command that stays in the sandbox without asking first (#106). The
+ *     host did so by default until 2.1.325; now an unattended agent would be
+ *     refused every command that is not read-only. The sandbox is what limits
+ *     the command, and these settings do not let it run anywhere else.
  *   - Deny the shell writes to the layer's state inside the project. The
  *     project is otherwise writable by the sandboxed shell.
  *   - The state directory outside the project needs no rule: a sandboxed
@@ -61,6 +65,7 @@ export interface HostSandboxSettings {
   readonly enabled: true;
   readonly failIfUnavailable: true;
   readonly allowUnsandboxedCommands: false;
+  readonly autoAllowBashIfSandboxed: true;
   readonly filesystem: { readonly denyWrite: readonly string[]; readonly allowWrite?: readonly string[] };
   readonly network?: HostNetworkSettings;
 }
@@ -134,6 +139,7 @@ export function hostSandboxSettings(
     enabled: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
+    autoAllowBashIfSandboxed: true,
     filesystem: {
       denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => join(projectRoot, path)), ...(access?.denyWrite ?? [])],
       ...(access !== null ? { allowWrite: access.allowWrite } : {}),

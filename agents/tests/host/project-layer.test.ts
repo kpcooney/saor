@@ -297,4 +297,11 @@ describe('host settings', () => {
     });
     expect(mergeHostSettings({}, layer)).toMatchObject({ sandbox: { network: { allowLocalBinding: true } } });
   });
+
+  it('approves sandboxed commands, unless the project asks to approve each one', () => {
+    expect(mergeHostSettings({}, settings)).toMatchObject({ sandbox: { autoAllowBashIfSandboxed: true } });
+    expect(mergeHostSettings({ sandbox: { autoAllowBashIfSandboxed: false } }, settings)).toMatchObject({
+      sandbox: { autoAllowBashIfSandboxed: false, enabled: true, allowUnsandboxedCommands: false },
+    });
+  });
 });

@@ -292,6 +292,8 @@ export function mergeHostSettings(
   const sandbox = {
     ...existingSandbox,
     ...layer.sandbox,
+    // A project that wants to be asked before each command keeps that.
+    autoAllowBashIfSandboxed: existingSandbox['autoAllowBashIfSandboxed'] ?? layer.sandbox.autoAllowBashIfSandboxed,
     filesystem: {
       ...existingFilesystem,
       denyWrite: unionBy([...asArray(existingFilesystem['denyWrite']), ...layer.sandbox.filesystem.denyWrite]),
