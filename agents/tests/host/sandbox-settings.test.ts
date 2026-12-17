@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { isLayerStatePath } from '../../src/hooks/scope-enforcement.js';
 import { IDENTITY_REGISTRY_PATH } from '../../src/host/identity-registry.js';
 import { AUDIT_DIRECTORY } from '../../src/host/jsonl-audit-logger.js';
-import { hostSandboxSettings, macBuildAccess, SHELL_WRITE_DENIED_PATHS } from '../../src/host/sandbox-settings.js';
+import { hostSandboxSettings, macBuildAccess, SHELL_READ_DENIED_HOME_PATHS, SHELL_WRITE_DENIED_PATHS } from '../../src/host/sandbox-settings.js';
 
 describe('host sandbox settings', () => {
   it('refuses to run the shell outside the sandbox', () => {
@@ -18,6 +18,7 @@ describe('host sandbox settings', () => {
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: true,
     });
   });
 
@@ -35,12 +36,24 @@ describe('host sandbox settings', () => {
     expect(AUDIT_DIRECTORY.startsWith('.sdlc/')).toBe(true);
   });
 
+  it('denies the shell credentials in the home directory and the records of other sessions, on every system', () => {
+    const denied = hostSandboxSettings('/project', null).filesystem.denyRead;
+
+    expect(denied).toEqual(
+      expect.arrayContaining(['~/.ssh', '~/.aws', '~/.config/gh', '~/.claude.json', '~/.claude/.credentials.json', '~/.claude/projects']),
+    );
+    // The host sources this for every command.
+    expect(denied.filter((path) => '~/.claude/shell-snapshots'.startsWith(path))).toEqual([]);
+  });
+
   it('opens on macOS what build tools need, and no more', () => {
     expect(hostSandboxSettings('/project', macBuildAccess(501, '/private/var/folders/ab/T'))).toEqual({
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: true,
       filesystem: {
+        denyRead: SHELL_READ_DENIED_HOME_PATHS.map((path) => `~/${path}`),
         denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => `/project/${path}`), '/private/var/folders/ab/T/xcrun_db'],
         allowWrite: ['/private/var/folders/ab/T', '/private/tmp/tsx-501'],
       },
@@ -56,7 +69,7 @@ describe('host sandbox settings', () => {
   it('opens nothing where that has not been tried', () => {
     const settings = hostSandboxSettings('/project', null);
 
-    expect(Object.keys(settings.filesystem)).toEqual(['denyWrite']);
+    expect(Object.keys(settings.filesystem)).toEqual(['denyRead', 'denyWrite']);
     expect(settings).not.toHaveProperty('network');
   });
 

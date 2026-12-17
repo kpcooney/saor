@@ -16,8 +16,15 @@
  *
  *   - Turn the sandbox on, and refuse to run a shell command without it:
  *     not when the sandbox is unavailable, and not as a retry outside it.
+ *   - Run a command that stays in the sandbox without asking first (#106). The
+ *     host did so by default until 2.1.325; now an unattended agent would be
+ *     refused every command that is not read-only. The sandbox is what limits
+ *     the command, and these settings do not let it run anywhere else.
  *   - Deny the shell writes to the layer's state inside the project. The
  *     project is otherwise writable by the sandboxed shell.
+ *   - Deny the shell reads of credentials in the person's home directory, and of
+ *     the host's own records of their sessions. The sandbox allows every read it
+ *     is not told to refuse, and no one is asked before a command runs.
  *   - The state directory outside the project needs no rule: a sandboxed
  *     command can write to the project and a temporary directory, not to the
  *     person's home directory. A state directory placed anywhere else must be
@@ -40,6 +47,7 @@ import { execFileSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 
+import { PROTECTED_HOME_PATHS } from '../sandbox/protected-paths.js';
 import { realPathOf } from './real-path.js';
 
 /**
@@ -56,12 +64,40 @@ export const SHELL_WRITE_DENIED_PATHS: readonly string[] = [
   '.saor',
 ];
 
+/**
+ * What the sandboxed shell may not read, relative to the person's home
+ * directory: credentials for other services, and the host's own settings,
+ * login and records of every session, which are not masked.
+ *
+ * The host's directory is listed by what is sensitive in it and not refused
+ * whole: the host reads its own shell set-up from there for every command. A
+ * new file the host adds there is therefore readable until it is listed.
+ */
+export const SHELL_READ_DENIED_HOME_PATHS: readonly string[] = [
+  ...PROTECTED_HOME_PATHS,
+  '.claude/.claude.json',
+  '.claude/.credentials.json',
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+  '.claude/projects',
+  '.claude/sessions',
+  '.claude/history.jsonl',
+  '.claude/file-history',
+  '.claude/backups',
+  '.claude/debug',
+];
+
 /** The `sandbox` block of a host's settings file. */
 export interface HostSandboxSettings {
   readonly enabled: true;
   readonly failIfUnavailable: true;
   readonly allowUnsandboxedCommands: false;
-  readonly filesystem: { readonly denyWrite: readonly string[]; readonly allowWrite?: readonly string[] };
+  readonly autoAllowBashIfSandboxed: true;
+  readonly filesystem: {
+    readonly denyRead: readonly string[];
+    readonly denyWrite: readonly string[];
+    readonly allowWrite?: readonly string[];
+  };
   readonly network?: HostNetworkSettings;
 }
 
@@ -123,8 +159,8 @@ export function buildAccessHere(): BuildAccess | null {
 
 /**
  * The `sandbox` block for a project's `.claude/settings.json`. Paths are
- * absolute, so they mean the same thing whichever settings file they are
- * placed in.
+ * absolute or start at the home directory (`~/`), so they mean the same thing
+ * whichever settings file they are placed in.
  */
 export function hostSandboxSettings(
   projectRoot: string,
@@ -134,7 +170,9 @@ export function hostSandboxSettings(
     enabled: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
+    autoAllowBashIfSandboxed: true,
     filesystem: {
+      denyRead: SHELL_READ_DENIED_HOME_PATHS.map((path) => `~/${path}`),
       denyWrite: [...SHELL_WRITE_DENIED_PATHS.map((path) => join(projectRoot, path)), ...(access?.denyWrite ?? [])],
       ...(access !== null ? { allowWrite: access.allowWrite } : {}),
     },
