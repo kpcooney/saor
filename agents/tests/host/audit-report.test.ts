@@ -77,6 +77,35 @@ describe('summarizeAudit', () => {
     expect(summary.agents[1]).toMatchObject({ toolCalls: { Read: 1 }, failedCalls: 0, violations: 0 });
   });
 
+  it('counts a call that started and has no outcome, such as one the host refused', () => {
+    const summary = summarizeAudit([
+      event('tester', 'tool.invoked', 'pending', { tool: 'Bash', toolUseId: 'refused-by-host' }),
+      event('tester', 'tool.invoked', 'pending', { tool: 'Bash', toolUseId: 'worked' }),
+      event('tester', 'tool.completed', 'success', { tool: 'Bash', toolUseId: 'worked' }),
+      event('tester', 'tool.invoked', 'pending', { tool: 'Bash', toolUseId: 'failed' }),
+      event('tester', 'tool.completed', 'failure', { tool: 'Bash', toolUseId: 'failed' }),
+      event('tester', 'tool.invoked', 'pending', { tool: 'Write', toolUseId: 'refused-by-scope-check' }),
+      event('tester', 'scope.violation', 'blocked', { tool: 'Write', toolUseId: 'refused-by-scope-check' }),
+    ]);
+
+    expect(summary.agents[0]).toMatchObject({ callsWithoutOutcome: { Bash: 1 }, failedCalls: 1, violations: 1 });
+    expect(formatSummary(summary)).toContain('no outcome (refused by the host, interrupted or still running): Bash 1');
+  });
+
+  it('finds the outcome of a call that ended under another issue than it started under', () => {
+    const summary = summarizeAudit(
+      [
+        event('coder', 'tool.invoked', 'pending', { tool: 'Bash', toolUseId: 'switch-branch' }),
+        event('coder', 'tool.completed', 'success', { tool: 'Bash', toolUseId: 'switch-branch' }, { issueRef: '#88' }),
+      ],
+      usage([]),
+      { issueRef: '#87' },
+    );
+
+    expect(summary.agents[0]?.callsWithoutOutcome).toEqual({});
+    expect(formatSummary(summary)).not.toContain('no outcome');
+  });
+
   it('lists a file as read or written only when the call completed', () => {
     const summary = summarizeAudit([
       event('coder', 'tool.invoked', 'pending', { tool: 'Write', filePath: 'tests/refused.ts', access: 'write' }),

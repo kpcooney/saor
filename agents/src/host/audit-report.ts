@@ -43,6 +43,12 @@ export interface AgentActivity {
   readonly failedCalls: number;
   /** Calls the scope check refused, and shell changes it reported. */
   readonly violations: number;
+  /**
+   * Calls that started and have no outcome, by tool name: the host refused
+   * them after its hooks had run, they were interrupted, or they are still
+   * running. The scope check's own refusals are in `violations`, not here.
+   */
+  readonly callsWithoutOutcome: Readonly<Record<string, number>>;
   readonly filesRead: readonly string[];
   readonly filesWritten: readonly string[];
   /** Every model call of the agent, added. `undefined` when none was recorded. */
@@ -90,6 +96,7 @@ interface Tally {
   toolCalls: Record<string, number>;
   failedCalls: number;
   violations: number;
+  callsWithoutOutcome: Record<string, number>;
   filesRead: Set<string>;
   filesWritten: Set<string>;
   tokens: TokenTotals | undefined;
@@ -119,6 +126,7 @@ export function summarizeAudit(
         toolCalls: {},
         failedCalls: 0,
         violations: 0,
+        callsWithoutOutcome: {},
         filesRead: new Set(),
         filesWritten: new Set(),
         tokens: undefined,
@@ -132,6 +140,10 @@ export function summarizeAudit(
 
   const handoffs = { briefs: 0, completeBriefs: 0, briefPointers: 0, briefPointersWithReason: 0, briefCharacters: 0, replies: 0, repliesWithStatus: 0, replyPointers: 0, replyCharacters: 0 };
 
+  // From every event, filtered or not: a call can end on another branch than it started on.
+  const callsWithOutcome = new Set(
+    events.flatMap((event) => (event.eventType !== 'tool.invoked' && event.details['toolUseId'] !== undefined ? [event.details['toolUseId']] : [])),
+  );
   // From every event, filtered or not: a run's agent does not depend on the task.
   const agentOfRun = new Map<string, Pick<AuditEvent, 'agentId' | 'agentRole'>>();
   for (const event of events) {
@@ -164,6 +176,11 @@ export function summarizeAudit(
 
     if (event.eventType === 'tool.invoked') {
       tally.toolCalls[event.action] = (tally.toolCalls[event.action] ?? 0) + 1;
+      // Without an id the call cannot be matched to its outcome, so nothing is claimed about it.
+      const callId = details['toolUseId'];
+      if (callId !== undefined && !callsWithOutcome.has(callId)) {
+        tally.callsWithoutOutcome[event.action] = (tally.callsWithoutOutcome[event.action] ?? 0) + 1;
+      }
     } else if (event.eventType === 'tool.completed') {
       if (event.result === 'failure') {
         tally.failedCalls += 1;
@@ -197,6 +214,7 @@ export function summarizeAudit(
     toolCalls: tally.toolCalls,
     failedCalls: tally.failedCalls,
     violations: tally.violations,
+    callsWithoutOutcome: tally.callsWithoutOutcome,
     filesRead: [...tally.filesRead].sort(),
     filesWritten: [...tally.filesWritten].sort(),
     tokens: tally.tokens,
@@ -231,10 +249,14 @@ function isUnder(filePath: string, prefix: string | undefined): boolean {
 export function formatSummary(summary: AuditSummary): string {
   const lines: string[] = summary.agents.length === 0 ? ['No audit events.'] : [];
   for (const agent of summary.agents) {
-    const calls = Object.entries(agent.toolCalls).map(([tool, count]) => `${tool} ${count}`);
+    const calls = countsByTool(agent.toolCalls);
+    const withoutOutcome = countsByTool(agent.callsWithoutOutcome);
     lines.push(`${agent.agentId} (${agent.agentRole})`);
     lines.push(`  tool calls: ${calls.length > 0 ? calls.join(', ') : 'none'}`);
     lines.push(`  failed: ${agent.failedCalls}   refused or reported: ${agent.violations}`);
+    if (withoutOutcome.length > 0) {
+      lines.push(`  no outcome (refused by the host, interrupted or still running): ${withoutOutcome.join(', ')}`);
+    }
     lines.push(`  read:    ${agent.filesRead.length > 0 ? agent.filesRead.join(', ') : 'nothing'}`);
     lines.push(`  written: ${agent.filesWritten.length > 0 ? agent.filesWritten.join(', ') : 'nothing'}`);
     const missing = agent.tokens !== undefined && agent.runsNotRecorded > 0 ? `; ${agent.runsNotRecorded} more not recorded` : '';
@@ -259,6 +281,10 @@ export function formatSummary(summary: AuditSummary): string {
     lines.push(`INCOMPLETE, the figures above are too low: ${reasons.join('; ')}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+function countsByTool(counts: Readonly<Record<string, number>>): string[] {
+  return Object.entries(counts).map(([tool, count]) => `${tool} ${count}`);
 }
 
 function formatTokens(tokens: TokenTotals | undefined): string {
