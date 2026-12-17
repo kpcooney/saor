@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runAuditHook } from '../../src/host/audit-hook-runner.js';
-import { formatSummary, summarizeProject } from '../../src/host/audit-report.js';
+import { formatHandoffs, formatSummary, readAuditTrail, summarizeProject } from '../../src/host/audit-report.js';
 import { installHostLayer } from '../../src/host/install.js';
 import { runScopeCheck } from '../../src/host/scope-check-runner.js';
 import { closeStaging, listStaging, openStaging } from '../../src/host/staging.js';
@@ -234,6 +234,39 @@ describe('#88 handoff format and staging directory', () => {
     await stop('coder', REPLY);
 
     expect(summarizeProject(project.root).handoffs).toMatchObject({ briefs: 1, replies: 1 });
+  });
+
+  it('keeps the text of a brief and a reply, so the exchange can be read without a transcript', async () => {
+    project.git('symbolic-ref', 'HEAD', 'refs/heads/88/handoffs');
+    const secret = `${'ghp'}_${'a1B2c3D4'.repeat(5)}`;
+    const reply = `${REPLY}\n\n## Open\n- Blocked: ${'the tool file is outside my lane. '.repeat(30)}\n- I used ${secret} for it.`;
+    const brief = `${BRIEF}\n- The token is ${secret}.`;
+    await handOff('coder', brief, reply);
+
+    const exchange = formatHandoffs(readAuditTrail(project.root), '#88');
+    expect(exchange).toContain('product-owner to coder');
+    expect(exchange).toContain(brief.replace(secret, '[redacted]'));
+    expect(exchange.indexOf('coder replies')).toBeGreaterThan(exchange.indexOf('product-owner to coder'));
+    expect(exchange).toContain(reply.replace(secret, '[redacted]'));
+    expect(JSON.stringify(project.readAudit())).not.toContain(secret);
+    expect(formatHandoffs(readAuditTrail(project.root), '#1')).toContain('No briefs or replies');
+  });
+
+  it('prints nothing a terminal would act on', async () => {
+    await handOff('coder', BRIEF, 'before\u001b[2J\u001b]52;c;eA==\u0007\u009b1A\r\tafter\nend');
+
+    const exchange = formatHandoffs(readAuditTrail(project.root));
+    expect(exchange).toContain('before[2J]52;c;eA==1A\tafter\nend');
+  });
+
+  it('cuts a text past the most that is masked in one go, and says how long it was', async () => {
+    const reply = `## Status\ndone\n${'word '.repeat(6000)}`;
+    await handOff('coder', BRIEF, reply);
+
+    const kept = formatHandoffs(readAuditTrail(project.root));
+    expect(kept).toContain(`[${reply.length} characters in all]`);
+    expect(kept.length).toBeLessThan(reply.length);
+    expect(summarizeProject(project.root).handoffs.replyCharacters).toBe(reply.length);
   });
 
   it("does not count the main session's last message as a reply", async () => {

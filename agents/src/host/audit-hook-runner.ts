@@ -32,15 +32,17 @@
  *     which is the task the event belongs to.
  *   - `brief` on the call that hands work to a specialist, and `reply` on that
  *     specialist's `agent.completed`: whether each has the parts the handoff
- *     format asks for, how many pointers it carries, and how long it is
- *     (./handoff.ts, issue #88). The reply is not taken from the result of the
+ *     format asks for, how many pointers it carries, how long it is
+ *     (./handoff.ts, issue #88), and its text. The reply is not taken from the result of the
  *     call: a specialist may run in the background, and the call then returns
  *     before there is a reply (#107).
  *   - `handoffRun` on a completed hand-off: the `hostAgentId` of the run it
  *     started, which joins the brief to the reply.
  *
  * Long strings in a tool's input (a file's content) are cut short: the trail
- * records what was done, and the file itself holds what was written.
+ * records what was done, and the file itself holds what was written. The text
+ * of a brief or a reply is kept, because nothing else holds it but the host's
+ * transcript (#110).
  *
  * What looks like a password, token or key is masked first (./mask-secrets.ts).
  *
@@ -61,7 +63,7 @@ import { describeBrief, describeReply, type ReplyDescription } from './handoff.j
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
 import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
-import { isSecretName, MASK, maskAndCut } from './mask-secrets.js';
+import { isSecretName, MASK, maskAndCut, MAX_MASKED_LENGTH } from './mask-secrets.js';
 import { realPathOf } from './real-path.js';
 import { UNIDENTIFIED_AGENT } from './tool-scope.js';
 
@@ -262,7 +264,7 @@ function handoffOf(mode: AuditHookMode, input: HookInput): Record<string, unknow
   const toolInput = asRecord(input.tool_input);
   const to = typeof toolInput['subagent_type'] === 'string' ? { handoffTo: toolInput['subagent_type'] } : {};
   if (mode === 'tool-invoked') {
-    return typeof toolInput['prompt'] === 'string' ? { ...to, brief: describeBrief(toolInput['prompt']) } : to;
+    return typeof toolInput['prompt'] === 'string' ? { ...to, brief: { ...describeBrief(toolInput['prompt']), text: keepText(toolInput['prompt']) } } : to;
   }
   const run = asRecord(input.tool_response)['agentId'];
   return typeof run === 'string' ? { ...to, handoffRun: run } : to;
@@ -272,9 +274,9 @@ function handoffOf(mode: AuditHookMode, input: HookInput): Record<string, unknow
  * How a specialist's final message measures up against the handoff format.
  * The main session's last message is for the person, not a reply to a brief.
  */
-function replyOf(input: HookInput): { reply?: ReplyDescription } {
+function replyOf(input: HookInput): { reply?: ReplyDescription & { readonly text: string } } {
   const message = input.last_assistant_message;
-  return input.hook_event_name === 'SubagentStop' && typeof message === 'string' && message.length > 0 ? { reply: describeReply(message) } : {};
+  return input.hook_event_name === 'SubagentStop' && typeof message === 'string' && message.length > 0 ? { reply: { ...describeReply(message), text: keepText(message) } } : {};
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -329,4 +331,9 @@ function shortenValue(value: unknown): unknown {
 
 function keep(text: string): string {
   return maskAndCut(text, MAX_PARAMETER_LENGTH);
+}
+
+/** The text of a brief or a reply, with secrets masked. Cut only past the most that is masked in one go. */
+function keepText(text: string): string {
+  return maskAndCut(text, MAX_MASKED_LENGTH);
 }

@@ -68,3 +68,5 @@ It starts Claude Code as the coordinator and records what each agent's model cal
 `node dist/host/audit-report.js <project-root>` then says what each agent did and used.
 
 Every definition points to the handoff format (`standards/process-standards/handoff-format.md`, installed with the other standards): what a brief and a reply hold, and the per-task staging directory `.staging/<issue>/`, which every specialist may write to.
+
+`audit-report.js <project-root> --handoffs` prints what the agents said to each other: every brief and reply in full, up to 20,000 characters each. What looks like a secret is masked, but masking only catches the usual shapes, so treat the trail as private. Nothing removes old entries: to clear them, delete files from `.sdlc/audit/` and `.sdlc/audit/usage/`, one per day.
