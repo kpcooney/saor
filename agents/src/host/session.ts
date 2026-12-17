@@ -147,7 +147,7 @@ function pruneOldDays(projectRoot: string): void {
       console.error(`session: removed ${removed.length} day(s) of the audit trail that were past its limit: ${removed.join(', ')}`);
     }
   } catch (error) {
-    console.error(`session: the audit trail was not pruned: ${messageOf(error)}`);
+    console.error(`session: not every old day of the audit trail was removed: ${messageOf(error)}`);
   }
 }
 

@@ -318,7 +318,7 @@ function printable(text: string): string {
 export function formatRemovedDays(days: readonly string[]): string {
   const [first] = days;
   const last = days[days.length - 1];
-  return first === undefined ? '' : `removed from the trail: ${days.length} day(s), from ${first} to ${String(last)}. What is above does not include them.\n`;
+  return first === undefined ? '' : `removed from the trail: ${days.length} day(s), from ${first} to ${String(last)}. What was recorded before that is not in the figures above.\n`;
 }
 
 /** Summarize everything recorded in a project's `.sdlc/audit/`. */

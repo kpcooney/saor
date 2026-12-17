@@ -29,6 +29,8 @@ export const DEFAULT_RETENTION_DAYS = 30;
 /** Where a project sets its own limit. Under `.saor/`, which no agent can write to. */
 export const LAYER_CONFIG_PATH = '.saor/config.json';
 
+const RETENTION_SETTING = 'auditRetentionDays';
+
 /** The note of what was removed. Outside the trail's directory, so it is neither read as events nor pruned. */
 export const REMOVED_DAYS_PATH = '.sdlc/audit-removed.jsonl';
 
@@ -57,11 +59,16 @@ export function retentionOf(projectRoot: string): number | 'never' {
   if (typeof config !== 'object' || config === null || Array.isArray(config)) {
     throw new Error(`${LAYER_CONFIG_PATH} has to hold an object`);
   }
-  const value = (config as Record<string, unknown>)['auditRetentionDays'] ?? DEFAULT_RETENTION_DAYS;
+  // A misspelt name would otherwise read as "not set" and remove days the project meant to keep.
+  const unknown = Object.keys(config).filter((key) => key !== RETENTION_SETTING);
+  if (unknown.length > 0) {
+    throw new Error(`${LAYER_CONFIG_PATH} holds a setting that is not known: ${unknown.join(', ')}. The only one is "${RETENTION_SETTING}"`);
+  }
+  const { [RETENTION_SETTING]: value = DEFAULT_RETENTION_DAYS } = config as Record<string, unknown>;
   if (value === 'never' || isDayCount(value)) {
     return value;
   }
-  throw new Error(`"auditRetentionDays" in ${LAYER_CONFIG_PATH} has to be a whole number of days, 1 or more, or "never"`);
+  throw new Error(`"${RETENTION_SETTING}" in ${LAYER_CONFIG_PATH} has to be a whole number of days, 1 or more, or "never"`);
 }
 
 function isDayCount(value: unknown): value is number {
@@ -89,29 +96,40 @@ export function pruneBySetting(projectRoot: string, now: Date = new Date()): str
   return retention === 'never' ? [] : pruneAudit(projectRoot, retention, now);
 }
 
+/**
+ * Remove every day that is to go, and note which went. A file that cannot be
+ * removed does not keep the others: they are past the limit as well. It is
+ * reported at the end, in an error that also says what was removed.
+ */
 function removeDays(projectRoot: string, isRemoved: (day: string) => boolean, reason: string, now: Date): string[] {
   const removed = new Set<string>();
-  try {
-    for (const directory of [AUDIT_DIRECTORY, USAGE_DIRECTORY]) {
-      // Through a link, these could be another project's files.
-      const link = linkOnTheWayTo(projectRoot, directory);
-      if (link !== undefined) {
-        throw new Error(`${link} is a symbolic link, so nothing was removed through it`);
-      }
-      for (const { name, day } of dayFilesIn(join(projectRoot, directory))) {
-        if (isRemoved(day)) {
-          rmSync(join(projectRoot, directory, name));
-          removed.add(day);
-        }
-      }
+  const failures: string[] = [];
+  for (const directory of [AUDIT_DIRECTORY, USAGE_DIRECTORY]) {
+    // Through a link, these could be another project's files.
+    const link = linkOnTheWayTo(projectRoot, directory);
+    if (link !== undefined) {
+      failures.push(`${link} is a symbolic link, so nothing was removed through it`);
+      continue;
     }
-  } finally {
-    // Also when a later file could not be removed: these are gone.
-    if (removed.size > 0) {
-      noteRemoved(projectRoot, { timestamp: now.toISOString(), days: [...removed].sort(), reason });
+    for (const { name, day } of dayFilesIn(join(projectRoot, directory)).filter((file) => isRemoved(file.day))) {
+      try {
+        // `force`: a file another session has just removed is not a failure.
+        rmSync(join(projectRoot, directory, name), { force: true });
+        removed.add(day);
+      } catch (error) {
+        failures.push(`${directory}/${name} could not be removed (${messageOf(error)})`);
+      }
     }
   }
-  return [...removed].sort();
+
+  const days = [...removed].sort();
+  if (days.length > 0) {
+    noteRemoved(projectRoot, { timestamp: now.toISOString(), days, reason });
+  }
+  if (failures.length > 0) {
+    throw new Error(`${failures.join('; ')}. Removed: ${days.length > 0 ? days.join(', ') : 'nothing'}`);
+  }
+  return days;
 }
 
 /** The files in a directory that are named for a day. Anything else there is left alone. */
@@ -147,6 +165,10 @@ export function removedDaysOf(projectRoot: string): string[] {
   return [...new Set(days)].sort();
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 const USAGE = 'usage: prune-audit <project-root> [--older-than <days> | --all]';
 
 function main(argv: readonly string[]): void {
@@ -155,6 +177,11 @@ function main(argv: readonly string[]): void {
     throw new Error(USAGE);
   }
   const root = resolve(projectRoot);
+  // Someone clearing a secret must not be told there was nothing to remove because of a typing mistake.
+  const stateDirectory = dirname(AUDIT_DIRECTORY);
+  if (!existsSync(join(root, stateDirectory))) {
+    throw new Error(`${root} has no ${stateDirectory} directory, so it is not a project with an audit trail`);
+  }
   const removed = removeAsAsked(root, flag, value);
   console.log(removed.length > 0 ? `removed ${removed.length} day(s) of the audit trail: ${removed.join(', ')}` : 'nothing to remove');
 }
@@ -177,7 +204,7 @@ if (isStartedProgram(import.meta.url)) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    console.error(`prune-audit: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`prune-audit: ${messageOf(error)}`);
     process.exitCode = 1;
   }
 }

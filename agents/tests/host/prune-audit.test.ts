@@ -74,11 +74,27 @@ describe('pruning the audit trail', () => {
     expect(isLayerStatePath(LAYER_CONFIG_PATH)).toBe(true);
   });
 
-  it.each(['0', '-5', '1.5', '"30"', 'true', '1e999'])('removes nothing when the setting is %s', (value) => {
+  it.each(['0', '-5', '1.5', '"30"', 'true', 'null', '1e999'])('removes nothing when the setting is %s', (value) => {
     project.write(LAYER_CONFIG_PATH, `{"auditRetentionDays": ${value}}`);
 
     expect(() => pruneBySetting(project.root, NOW)).toThrow('auditRetentionDays');
     expect(daysIn(AUDIT_DIRECTORY)).toHaveLength(4);
+  });
+
+  it('removes nothing when the setting is misspelt', () => {
+    project.write(LAYER_CONFIG_PATH, '{"auditRetentiondays": "never"}');
+
+    expect(() => pruneBySetting(project.root, NOW)).toThrow('not known: auditRetentiondays');
+    expect(daysIn(AUDIT_DIRECTORY)).toHaveLength(4);
+  });
+
+  it('removes the other days when one cannot be removed, and says which went and which did not', () => {
+    mkdirSync(project.pathOf(`${AUDIT_DIRECTORY}/2026-09-30.jsonl`));
+
+    expect(() => pruneAudit(project.root, 30, NOW)).toThrow(/2026-09-30\.jsonl could not be removed.*Removed: 2026-10-01, 2026-11-15$/);
+    expect(daysIn(AUDIT_DIRECTORY)).toEqual(['2026-09-30.jsonl', '2026-11-16.jsonl', '2026-12-16.jsonl']);
+    expect(daysIn(USAGE_DIRECTORY)).toEqual(['2026-11-16.jsonl', '2026-12-16.jsonl']);
+    expect(removedDaysOf(project.root)).toEqual(['2026-10-01', '2026-11-15']);
   });
 
   it.each(['not json', '[]', 'null'])('removes nothing when the settings file holds %s', (content) => {
