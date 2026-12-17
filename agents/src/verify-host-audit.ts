@@ -97,7 +97,8 @@ async function runSession(project: LiveProject): Promise<TokenTotals | undefined
   const result = await runHostSession({
     projectRoot: project.root,
     hostArguments: ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '20', '--output-format', 'json'],
-    environment: { ...process.env, [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog, [STATE_DIR_VARIABLE]: project.stateDir },
+    // The definitions name their own models; this keeps the check on the small one.
+    environment: { ...process.env, CLAUDE_CODE_SUBAGENT_MODEL: 'haiku', [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog, [STATE_DIR_VARIABLE]: project.stateDir },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeoutMs: SESSION_TIMEOUT_MS,
   });

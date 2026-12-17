@@ -190,6 +190,8 @@ function runSession(project: LiveProject, prompt: string, agent: string | undefi
     cwd: project.root,
     env: {
       ...process.env,
+      // The definitions name their own models; this keeps the check on the small one.
+      CLAUDE_CODE_SUBAGENT_MODEL: 'haiku',
       [HOOK_INPUT_LOG_VARIABLE]: project.hookInputLog,
       [STATE_DIR_VARIABLE]: project.stateDir,
     },

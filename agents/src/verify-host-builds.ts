@@ -153,7 +153,8 @@ async function runSession(project: LiveProject): Promise<void> {
     projectRoot: project.root,
     // Not bypassPermissions, unlike the other live checks: in that mode the host also approves every internet address.
     hostArguments: ['-p', prompt, '--permission-mode', 'default', '--model', 'haiku', '--max-turns', '10', '--output-format', 'json'],
-    environment: { ...process.env, [STATE_DIR_VARIABLE]: project.stateDir },
+    // The definitions name their own models; this keeps the check on the small one.
+    environment: { ...process.env, CLAUDE_CODE_SUBAGENT_MODEL: 'haiku', [STATE_DIR_VARIABLE]: project.stateDir },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeoutMs: SESSION_TIMEOUT_MS,
   });

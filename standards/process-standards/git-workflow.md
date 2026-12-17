@@ -65,7 +65,7 @@ Stop and ask before doing these:
 
 ## If You're Unsure
 
-If you encounter a decision that could go multiple ways and the project's documents don't clearly resolve it, stop and ask. The threshold for "write an ADR vs. just ask": if the decision would be hard to reverse, or if a future reader would wonder "why did they do it this way?", it warrants an ADR. If it's a minor implementation detail, make a call and leave a comment explaining why.
+If you encounter a decision that could go multiple ways and the project's documents don't clearly resolve it, stop and ask. Whether the decision needs an ADR is settled by [When to Write One](../documentation-standards/adr-format.md#when-to-write-one). If it's a minor implementation detail, make a call and leave a comment explaining why.
 
 ## Keeping Branches Clean
 
