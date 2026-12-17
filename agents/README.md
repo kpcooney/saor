@@ -87,7 +87,7 @@ All five need the `claude` command to be logged in (`claude auth login`).
 
 ### Reading the audit trail
 
-`node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json]` prints, for each agent, the tools it called, the files it read and wrote, the calls that were refused, and the tokens it used. It reads `.sdlc/audit/` and nothing else.
+`node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json] [--handoffs]` prints, for each agent, the tools it called, the files it read and wrote, the calls that were refused, and the tokens it used. With `--handoffs` it prints what the agents said to each other instead. It reads `.sdlc/audit/` and nothing else.
 
 ## Dependencies
 

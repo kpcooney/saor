@@ -114,7 +114,8 @@ const hookInputSchema = z.object({
   tool_response: z.unknown().optional(),
   tool_use_id: z.string().optional(),
   error: z.unknown().optional(),
-  last_assistant_message: z.string().optional(),
+  // Not checked here: an event is worth recording whatever the host put in it.
+  last_assistant_message: z.unknown(),
 });
 type HookInput = z.infer<typeof hookInputSchema>;
 
@@ -274,8 +275,8 @@ function handoffOf(mode: AuditHookMode, input: HookInput): Record<string, unknow
  * The main session's last message is for the person, not a reply to a brief.
  */
 function replyOf(input: HookInput): { reply?: ReplyDescription & { readonly text: string } } {
-  const message = input.last_assistant_message ?? '';
-  return input.hook_event_name === 'SubagentStop' && message.length > 0 ? { reply: { ...describeReply(message), text: keepText(message) } } : {};
+  const message = input.last_assistant_message;
+  return input.hook_event_name === 'SubagentStop' && typeof message === 'string' && message.length > 0 ? { reply: { ...describeReply(message), text: keepText(message) } } : {};
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
