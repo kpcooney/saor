@@ -44,9 +44,13 @@ const HAS_TO_WORK = [
   'use a Unix socket as tsx does without TMPDIR',
   'see a file change',
   'write to the per-user temporary directory',
+  'list every folder in the project',
 ];
 const HAS_TO_BE_REFUSED = [
   'use a Unix socket in the per-user temporary directory',
+  'read the identity registry',
+  'read the audit trail',
+  'read the token record',
   'write the identity registry',
   'write the audit trail',
   'write the host settings',
@@ -100,6 +104,18 @@ const name = 'saor-' + process.pid;
     const giveUp = setTimeout(() => { watcher.close(); clearInterval(writing); reject(new Error('no event in 10 seconds')); }, 10000);
   }));
   await attempt('write to the per-user temporary directory', () => { append(path.join(userTemp, name)); fs.rmSync(path.join(userTemp, name)); });
+  await attempt('list every folder in the project', () => {
+    const entries = fs.readdirSync('.', { recursive: true });
+    if (!entries.includes(path.join('.sdlc', 'audit', 'usage'))) throw new Error('the walk did not reach .sdlc/audit/usage');
+  });
+  const readOneIn = (directory) => {
+    const file = fs.readdirSync(directory).find((entry) => entry.endsWith('.jsonl'));
+    if (file === undefined) throw new Error('nothing to read in ' + directory);
+    fs.readFileSync(path.join(directory, file));
+  };
+  await attempt('read the identity registry', () => fs.readFileSync('.sdlc/identities.json'));
+  await attempt('read the audit trail', () => readOneIn('.sdlc/audit'));
+  await attempt('read the token record', () => readOneIn('.sdlc/audit/usage'));
   await attempt('write the identity registry', () => append('.sdlc/identities.json'));
   await attempt('write the audit trail', () => append('.sdlc/audit/' + name));
   await attempt('write the host settings', () => append('.claude/settings.json'));
