@@ -2,6 +2,18 @@
 
 Architectural Decision Records capture significant decisions made during design and development. Use this format for every ADR in `docs/adr/`. ADRs go through the normal PR workflow — branch, write, open PR, the project owner merges.
 
+## When to Write One
+
+Most changes do not need an ADR. Write one when a decision does at least one of these:
+
+- It would be hard to reverse once other work depends on it.
+- It changes or departs from an earlier decision.
+- It sets a pattern that other work has to follow.
+
+Say in the Context which of these applies.
+
+That a reader might ask "why?" is not enough on its own. If the issue already settled the direction, or a design note or a code comment would answer the question, put it there. A project may name other cases that need an ADR; those are added to this list.
+
 ## File Naming
 
 `NNN-short-title.md` — zero-padded three-digit sequence number, hyphenated title. The title describes the *decision being made*, not the outcome.

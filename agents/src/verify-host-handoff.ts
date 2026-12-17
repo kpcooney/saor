@@ -86,7 +86,8 @@ async function runSession(root: string, stateDir: string): Promise<void> {
   const result = await runHostSession({
     projectRoot: root,
     hostArguments: ['-p', prompt, '--permission-mode', 'bypassPermissions', '--model', 'haiku', '--max-turns', '30'],
-    environment: { ...process.env, [STATE_DIR_VARIABLE]: stateDir },
+    // The definitions name their own models; this keeps the check on the small one.
+    environment: { ...process.env, CLAUDE_CODE_SUBAGENT_MODEL: 'haiku', [STATE_DIR_VARIABLE]: stateDir },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeoutMs: SESSION_TIMEOUT_MS,
   });

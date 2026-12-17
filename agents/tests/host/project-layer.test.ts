@@ -21,6 +21,7 @@ import {
   buildHostSettings,
   DEFAULT_BRANCHES,
   DEFAULT_LANES,
+  definitionModelOf,
   definitionNameOf,
   definitionToolsOf,
   HOST_AGENTS,
@@ -110,6 +111,15 @@ describe('agent definition templates', () => {
       }
     },
   );
+
+  it('names a model for every agent, the stronger one for the architect, so none follows the session default', () => {
+    expect(Object.fromEntries(HOST_AGENTS.map((agent) => [agent.name, definitionModelOf(template(agent.name))]))).toEqual({
+      coordinator: 'sonnet',
+      architect: 'opus',
+      coder: 'sonnet',
+      tester: 'sonnet',
+    });
+  });
 
   it('lets the coordinator call the three specialists and nothing else', () => {
     expect(definitionToolsOf(template('coordinator'))[0]).toBe('Agent(architect, coder, tester)');

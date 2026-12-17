@@ -381,6 +381,11 @@ export function definitionToolsOf(definition: string): string[] {
   return line[1].split(/,(?![^(]*\))/).map((tool) => tool.trim());
 }
 
+/** The `model` of a definition's front matter, or `undefined` when it names none. */
+export function definitionModelOf(definition: string): string | undefined {
+  return /^model:\s*(.+)$/m.exec(frontMatterOf(definition))?.[1]?.trim();
+}
+
 /** The `name` of a definition's front matter, or `undefined`. */
 export function definitionNameOf(definition: string): string | undefined {
   return /^name:\s*(.+)$/m.exec(frontMatterOf(definition))?.[1]?.trim();

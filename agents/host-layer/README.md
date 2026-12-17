@@ -57,6 +57,8 @@ Dependencies have to be in `~/.gradle/caches` already. Run with `--offline`.
 
 A definition says what an agent is for and which tools the host gives it. The registry says what it may touch. The two are written from one description (`agents/src/host/project-layer.ts`) so they cannot disagree, and a test holds them to that.
 
+Each definition also names its model: `opus` for the architect, whose work is mostly judgement, and `sonnet` for the other three. These are the host's own names, so which version they mean depends on the Claude Code version. To try another model for every specialist at once, set `CLAUDE_CODE_SUBAGENT_MODEL`; for the coordinator, pass `--model`.
+
 Start a session with the launcher, from `agents/`. Anything after the project root is passed to `claude`:
 
 ```
