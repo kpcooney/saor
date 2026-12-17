@@ -240,4 +240,13 @@ describe('formatSummary', () => {
   it('says so when there is nothing', () => {
     expect(formatSummary(summarizeAudit([]))).toBe('No audit events.\n');
   });
+
+  it('still counts the replies of a trail written when they were on the hand-off', () => {
+    const summary = summarizeAudit([
+      event('coordinator', 'tool.completed', 'success', { tool: 'Agent', reply: { length: 10, status: 'done', pointers: 1 } }),
+      event('coder', 'agent.completed', 'success'),
+    ]);
+
+    expect(summary.handoffs).toMatchObject({ replies: 1, repliesWithStatus: 1, replyPointers: 1, replyCharacters: 10 });
+  });
 });

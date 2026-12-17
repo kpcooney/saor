@@ -154,6 +154,11 @@ async function main(): Promise<void> {
         detail: `${handoffs.briefs} briefs; ${handoffs.completeBriefs} with every part; ${handoffs.briefPointers} pointers, ${handoffs.briefPointersWithReason} with a reason; ${handoffs.briefCharacters} characters in all`,
       },
       {
+        name: 'every brief has a reply in the audit trail',
+        passed: handoffs.briefs > 0 && handoffs.replies >= handoffs.briefs,
+        detail: `${handoffs.briefs} briefs, ${handoffs.replies} replies`,
+      },
+      {
         name: 'how the replies measured up',
         passed: true,
         informational: true,

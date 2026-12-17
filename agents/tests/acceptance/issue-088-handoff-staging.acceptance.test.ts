@@ -98,6 +98,18 @@ describe('#88 handoff format and staging directory', () => {
     return true;
   }
 
+  /** A specialist stops, and the host reports its final message. */
+  async function stop(agent: string, message: string): Promise<void> {
+    const input = { hook_event_name: 'SubagentStop', session_id: 'session-1', cwd: project.root, agent_type: agent, agent_id: `run-${agent}`, last_assistant_message: message };
+    await runAuditHook({ argv: ['agent-stopped'], stdin: JSON.stringify(input), environment: project.environment });
+  }
+
+  /** A whole hand-off: the brief, and the specialist's reply when it stops. */
+  async function handOff(to: string, brief: string, reply: string): Promise<void> {
+    await call('coordinator', 'Agent', { subagent_type: to, prompt: brief }, { status: 'async_launched', agentId: `run-${to}`, prompt: brief });
+    await stop(to, reply);
+  }
+
   const write = (agent: string, relative: string, content = 'x'): Promise<boolean> =>
     call(agent, 'Write', { file_path: project.pathOf(relative), relative, content });
   const read = (agent: string, relative: string): Promise<boolean> => call(agent, 'Read', { file_path: project.pathOf(relative) });
@@ -167,13 +179,16 @@ describe('#88 handoff format and staging directory', () => {
   });
 
   it('records, for each hand-off, whether the brief and the reply carried pointers', async () => {
-    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { content: [{ type: 'text', text: REPLY }] });
-    await call('coordinator', 'Agent', { subagent_type: 'tester', prompt: 'Please test what the coder did, it changed the answer.' }, 'All good, I wrote some tests.');
+    await handOff('coder', BRIEF, REPLY);
+    await handOff('tester', 'Please test what the coder did, it changed the answer.', 'All good, I wrote some tests.');
 
-    const [first, firstDone, second, secondDone] = project.readAudit().filter((event) => event.action === 'Agent');
+    const [first, firstStarted, second] = project.readAudit().filter((event) => event.action === 'Agent');
+    const [firstDone, secondDone] = project.readAudit().filter((event) => event.eventType === 'agent.completed');
 
     expect(first?.details).toMatchObject({ handoffTo: 'coder', brief: { missingSections: [], pointers: 2, pointersWithReason: 2 } });
-    expect(firstDone?.details).toMatchObject({ handoffTo: 'coder', reply: { status: 'done', pointers: 1 } });
+    expect(firstDone).toMatchObject({ agentId: 'agent:coder', details: { reply: { status: 'done', pointers: 1 } } });
+    // What joins the brief to the reply.
+    expect(firstStarted?.details['handoffRun']).toBe(firstDone?.details['hostAgentId']);
     expect(second?.details).toMatchObject({ handoffTo: 'tester', brief: { missingSections: ['Task', 'Boundaries', 'Done when', 'Pointers'], pointers: 0 } });
     expect(secondDone?.details['reply']).toMatchObject({ pointers: 0 });
     expect((secondDone?.details['reply'] as { status?: string }).status).toBeUndefined();
@@ -194,10 +209,11 @@ describe('#88 handoff format and staging directory', () => {
     const longReply = `${REPLY}\n\n${'I did a great many things. '.repeat(40)}`;
     expect(longBrief.length).toBeGreaterThan(1000);
 
-    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: longBrief }, { content: [{ type: 'text', text: longReply }] });
-    await call('coordinator', 'Agent', { subagent_type: 'tester', prompt: BRIEF }, REPLY);
+    await handOff('coder', longBrief, longReply);
+    await handOff('tester', BRIEF, REPLY);
 
-    const [invoked, completed] = project.readAudit().filter((event) => event.action === 'Agent');
+    const invoked = project.readAudit().find((event) => event.action === 'Agent');
+    const completed = project.readAudit().find((event) => event.eventType === 'agent.completed');
     expect((invoked?.details['brief'] as { length: number }).length).toBe(longBrief.length);
     expect((completed?.details['reply'] as { length: number }).length).toBe(longReply.length);
     // The trail itself holds the cut text; the measure is what tells a long brief from a short one.
@@ -211,6 +227,35 @@ describe('#88 handoff format and staging directory', () => {
     const text = formatSummary(summary);
     expect(text).toContain(`handoffs: 2 briefs (2 with every part; 4 pointers, 4 with a reason; ${longBrief.length + BRIEF.length} characters)`);
     expect(text).toContain(`2 replies (2 with a status; 2 pointers; ${longReply.length + REPLY.length} characters)`);
+  });
+
+  it('counts a reply once when the hand-off returned it too, as a foreground run does', async () => {
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { status: 'completed', agentId: 'run-coder', content: [{ type: 'text', text: REPLY }] });
+    await stop('coder', REPLY);
+
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ briefs: 1, replies: 1 });
+  });
+
+  it("does not count the main session's last message as a reply", async () => {
+    const input = { hook_event_name: 'Stop', session_id: 'session-1', cwd: project.root, agent_type: 'coordinator', last_assistant_message: REPLY };
+    expect((await runAuditHook({ argv: ['agent-stopped'], stdin: JSON.stringify(input), environment: project.environment })).exitCode).toBe(0);
+
+    expect(project.readAudit()).toHaveLength(1);
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ replies: 0 });
+  });
+
+  it('records that a specialist finished when it left no message', async () => {
+    const input = { hook_event_name: 'SubagentStop', session_id: 'session-1', cwd: project.root, agent_type: 'coder', agent_id: 'run-coder', last_assistant_message: null };
+    expect((await runAuditHook({ argv: ['agent-stopped'], stdin: JSON.stringify(input), environment: project.environment })).exitCode).toBe(0);
+
+    expect(project.readAudit()).toEqual([expect.objectContaining({ eventType: 'agent.completed' })]);
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ replies: 0 });
+  });
+
+  it('shows a brief that has had no reply yet', async () => {
+    await call('coordinator', 'Agent', { subagent_type: 'coder', prompt: BRIEF }, { status: 'async_launched', agentId: 'run-coder' });
+
+    expect(summarizeProject(project.root).handoffs).toMatchObject({ briefs: 1, replies: 0 });
   });
 
   it('leaves the handoffs lines out of a report with no hand-off in it', async () => {

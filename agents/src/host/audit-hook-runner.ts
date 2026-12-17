@@ -30,9 +30,14 @@
  *     each agent read and write" is answered (./audit-report.ts).
  *   - `issueRef`: the issue the checked-out branch names (`87/…` → `#87`),
  *     which is the task the event belongs to.
- *   - `brief` and `reply` on a hand-off to a specialist: whether each has the
- *     parts the handoff format asks for, how many pointers it carries, and how
- *     long it is (./handoff.ts, issue #88).
+ *   - `brief` on the call that hands work to a specialist, and `reply` on that
+ *     specialist's `agent.completed`: whether each has the parts the handoff
+ *     format asks for, how many pointers it carries, and how long it is
+ *     (./handoff.ts, issue #88). The reply is not taken from the result of the
+ *     call: a specialist may run in the background, and the call then returns
+ *     before there is a reply (#107).
+ *   - `handoffRun` on a completed hand-off: the `hostAgentId` of the run it
+ *     started, which joins the brief to the reply.
  *
  * Long strings in a tool's input (a file's content) are cut short: the trail
  * records what was done, and the file itself holds what was written.
@@ -52,7 +57,7 @@ import { z } from 'zod/v4';
 
 import type { AuditEvent, AuditResult } from '../hooks/audit-logger.js';
 
-import { describeBrief, describeReply } from './handoff.js';
+import { describeBrief, describeReply, type ReplyDescription } from './handoff.js';
 import { IDENTITY_REGISTRY_PATH, parseIdentityRegistry, type IdentityRegistry } from './identity-registry.js';
 import { issueOfBranch } from './issue-branch.js';
 import { AUDIT_DIRECTORY, createJsonlAuditLogger } from './jsonl-audit-logger.js';
@@ -107,6 +112,8 @@ const hookInputSchema = z.object({
   tool_response: z.unknown().optional(),
   tool_use_id: z.string().optional(),
   error: z.unknown().optional(),
+  // Not checked here: an event is worth recording whatever the host put in it.
+  last_assistant_message: z.unknown(),
 });
 type HookInput = z.infer<typeof hookInputSchema>;
 
@@ -158,7 +165,7 @@ function buildEvent(mode: AuditHookMode, input: HookInput, context: EventContext
       ...eventBase(input, context),
       eventType: 'agent.completed',
       action: `Stopped at ${input.hook_event_name}`,
-      details: { hostEvent: input.hook_event_name, ...hostDetails(input) },
+      details: { hostEvent: input.hook_event_name, ...replyOf(input), ...hostDetails(input) },
       result: 'success',
     };
   }
@@ -244,36 +251,34 @@ function fileAccessOf(
 const HANDOFF_TOOLS: readonly string[] = ['Agent', 'Task'];
 
 /**
- * For a hand-off to a specialist: how the brief, and afterwards the reply,
- * measure up against the handoff format (./handoff.ts). Described from the
- * whole text, before it is cut short for the trail.
+ * For a hand-off to a specialist: who it went to, how the brief measures up
+ * against the handoff format (./handoff.ts), and afterwards which run it
+ * started. The brief is described whole, before it is cut short for the trail.
  */
 function handoffOf(mode: AuditHookMode, input: HookInput): Record<string, unknown> {
   if (input.tool_name === undefined || !HANDOFF_TOOLS.includes(input.tool_name)) {
     return {};
   }
-  const record = typeof input.tool_input === 'object' && input.tool_input !== null ? (input.tool_input as Record<string, unknown>) : {};
-  const to = typeof record['subagent_type'] === 'string' ? { handoffTo: record['subagent_type'] } : {};
+  const toolInput = asRecord(input.tool_input);
+  const to = typeof toolInput['subagent_type'] === 'string' ? { handoffTo: toolInput['subagent_type'] } : {};
   if (mode === 'tool-invoked') {
-    return typeof record['prompt'] === 'string' ? { ...to, brief: describeBrief(record['prompt']) } : to;
+    return typeof toolInput['prompt'] === 'string' ? { ...to, brief: describeBrief(toolInput['prompt']) } : to;
   }
-  const reply = textOf(input.tool_response);
-  return reply.length > 0 ? { ...to, reply: describeReply(reply) } : to;
+  const run = asRecord(input.tool_response)['agentId'];
+  return typeof run === 'string' ? { ...to, handoffRun: run } : to;
 }
 
-/** The text in a tool's response, whatever shape the host gives it. */
-function textOf(response: unknown): string {
-  if (typeof response === 'string') {
-    return response;
-  }
-  if (Array.isArray(response)) {
-    return response.map(textOf).filter((text) => text.length > 0).join('\n');
-  }
-  if (typeof response === 'object' && response !== null) {
-    const record = response as Record<string, unknown>;
-    return textOf(record['text'] ?? record['content'] ?? record['result'] ?? '');
-  }
-  return '';
+/**
+ * How a specialist's final message measures up against the handoff format.
+ * The main session's last message is for the person, not a reply to a brief.
+ */
+function replyOf(input: HookInput): { reply?: ReplyDescription } {
+  const message = input.last_assistant_message;
+  return input.hook_event_name === 'SubagentStop' && typeof message === 'string' && message.length > 0 ? { reply: describeReply(message) } : {};
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
 /** The real path, or the path as given for a link that leads nowhere: that is still worth recording. */

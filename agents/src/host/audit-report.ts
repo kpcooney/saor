@@ -154,7 +154,8 @@ export function summarizeAudit(
       handoffs.briefPointersWithReason += numberOf(brief['pointersWithReason']);
       handoffs.briefCharacters += numberOf(brief['length']);
     }
-    const reply = event.eventType === 'tool.completed' ? asRecord(details['reply']) : undefined;
+    // On `agent.completed`. Trails written before #107 have it on the hand-off's `tool.completed`; no hand-off has both.
+    const reply = asRecord(details['reply']);
     if (reply !== undefined) {
       handoffs.replies += 1;
       handoffs.repliesWithStatus += typeof reply['status'] === 'string' ? 1 : 0;
