@@ -21,6 +21,9 @@
  * since the host takes only the last `--settings`, a session started here
  * cannot be given another.
  *
+ * It also removes the days of the audit trail that are past the project's limit
+ * (./prune-audit.ts, ADR-016), before the host starts.
+ *
  * A session started with plain `claude --agent coordinator` is checked and
  * audited the same. Its token use is not recorded, and the report says so.
  */
@@ -30,6 +33,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { issueOfBranch } from './issue-branch.js';
+import { pruneBySetting } from './prune-audit.js';
 import { isStartedProgram } from './real-path.js';
 import { startTelemetryReceiver } from './telemetry-receiver.js';
 import { recordModelCall, recordUsageGap } from './token-usage.js';
@@ -98,6 +102,7 @@ export async function runHostSession(options: HostSessionOptions): Promise<HostS
     throw new Error('--settings cannot be passed on: the launcher uses it to have token use recorded. Put the settings in .claude/settings.local.json');
   }
   const projectRoot = realpathSync(resolve(options.projectRoot));
+  pruneOldDays(projectRoot);
   const recorded = new Set<string>();
   /** What was lost, with the issue checked out when it was. */
   const lost = new Map<string, string | undefined>();
@@ -131,6 +136,18 @@ export async function runHostSession(options: HostSessionOptions): Promise<HostS
   } finally {
     await receiver.close();
     noteGaps(projectRoot, [...lost.values()]);
+  }
+}
+
+/** Failing to prune is said and does not stop the session: the work matters more, and the next start tries again. */
+function pruneOldDays(projectRoot: string): void {
+  try {
+    const removed = pruneBySetting(projectRoot);
+    if (removed.length > 0) {
+      console.error(`session: removed ${removed.length} day(s) of the audit trail that were past its limit: ${removed.join(', ')}`);
+    }
+  } catch (error) {
+    console.error(`session: not every old day of the audit trail was removed: ${messageOf(error)}`);
   }
 }
 

@@ -87,7 +87,9 @@ All five need the `claude` command to be logged in (`claude auth login`).
 
 ### Reading the audit trail
 
-`node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json] [--handoffs]` prints, for each agent, the tools it called, the files it read and wrote, the calls that were refused, and the tokens it used. With `--handoffs` it prints what the agents said to each other instead. It reads `.sdlc/audit/` and nothing else.
+`node dist/host/audit-report.js <project-root> [--issue <number>] [--under <path-prefix>] [--json] [--handoffs]` prints, for each agent, the tools it called, the files it read and wrote, the calls that were refused, and the tokens it used. With `--handoffs` it prints what the agents said to each other instead. It reads `.sdlc/audit/`, and the note of which days were removed from it.
+
+`node dist/host/prune-audit.js <project-root> [--older-than <days> | --all]` removes old days of the trail, or all of it. The session launcher does the same at every start, after 30 days unless the project says otherwise. See [`host-layer/README.md`](host-layer/README.md).
 
 ## Dependencies
 

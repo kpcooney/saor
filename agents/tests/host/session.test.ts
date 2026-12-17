@@ -6,7 +6,7 @@
  * sends real telemetry to the receiver it is pointed at.
  */
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -52,6 +52,21 @@ describe('runHostSession', () => {
       expect.objectContaining({ id: 'a1', hostAgentId: 'run-coder', output: 7, issueRef: '#86' }),
       expect.objectContaining({ id: 'a2', issueRef: '#86' }),
     ]);
+  });
+
+  it('removes the days of the audit trail past the limit before the host starts', async () => {
+    project.write('.sdlc/audit/2020-01-01.jsonl', '{}\n');
+    const result = await run(`import { existsSync } from 'node:fs'; console.log(existsSync('.sdlc/audit/2020-01-01.jsonl'));`);
+
+    expect(result.output.trim()).toBe('false');
+  });
+
+  it('starts the host when the trail cannot be pruned', async () => {
+    project.write('.sdlc/audit/2020-01-01.jsonl', '{}\n');
+    project.write('.saor/config.json', '{"auditRetentionDays": "soon"}');
+
+    expect(await run('')).toMatchObject({ exitCode: 0 });
+    expect(existsSync(project.pathOf('.sdlc/audit/2020-01-01.jsonl'))).toBe(true);
   });
 
   it('gives each call the issue checked out when it was reported, when a session changes branch', async () => {
